@@ -1,7 +1,14 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  async rewrites() {
+    return [
+      {
+        source: '/viewer/:path*',
+        destination: 'https://72dot.com/viewer/:path*',
+      },
+    ]
+  },
 };
 
 export default nextConfig;

@@ -1,0 +1,20 @@
+export const ASSETS_BASE_URL = '/viewer/';
+
+export const VIEWER_CONFIG = {
+  modelPath: `${ASSETS_BASE_URL}models/`,
+  modelFile: 'empty.gltf',
+  configFile: null as string | null,
+  envPath: `${ASSETS_BASE_URL}textures/`,
+  envFile: 'envmap.hdr',
+  title: 'ROBOT GALLERY',
+  visuals: {
+    debug: false,
+    base_plate: { enabled: true, target: "base_joint", radius: 1.0, color_inner: [0, 0, 0, 0.5], color_outer:[0, 0, 0, 0] },
+    joint_rings: { enabled: true, color: "#00e600", radius: 0.35, tube: 0.02, opacity: 1.0 },
+    mediapipe: {
+      connectors: { color: "#00a141", lineWidth: 4 },
+      landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }
+    },
+    menu_glow: { color: "#00a141", intensity: 10.0 }
+  }
+};

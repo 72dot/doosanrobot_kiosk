@@ -1,0 +1,653 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import gsap from 'gsap';
+import * as jsyaml from 'js-yaml';
+import { VIEWER_CONFIG, ASSETS_BASE_URL } from './config';
+import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
+import { useViewerStore } from '../store/useViewerStore';
+
+const toRad = (deg: number) => deg * (Math.PI / 180);
+const toDeg = (rad: number) => rad * (180 / Math.PI);
+
+class ThreeEngine {
+  scene = new THREE.Scene();
+  camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000); // aspect updated on resize
+  renderer!: THREE.WebGLRenderer;
+  composer!: EffectComposer;
+  bloomPass!: UnrealBloomPass;
+
+  menuGroup = new THREE.Group();
+  modelGroup = new THREE.Group();
+  lastRenderTime = performance.now();
+  mixer: THREE.AnimationMixer | null = null;
+
+  CATALOG_DATA: any[] = [];
+  JOINT_CONFIG: any[] = [];
+  loadedJoints: Record<string, THREE.Object3D> = {};
+  jointRings: Record<string, THREE.Mesh> = {};
+  logicalTargets: Record<string, number> = {};
+  jointAnimations: Record<string, any> = {};
+
+  selectableNodeNames: string[] = [];
+  selectedMesh: THREE.Object3D | null = null;
+  selectionColor = 0x00e600;
+  selectionAlpha = 1.0;
+  selectionFades = new Map<string, any>();
+  SELECTION_FADE_DURATION = 0.5;
+
+  menuHoverFades = new Map<string, any>();
+  MENU_FADE_DURATION = 500;
+  currentHoverMesh: THREE.Object3D | null = null;
+
+  raycaster = new THREE.Raycaster();
+  menuRaycaster = new THREE.Raycaster();
+
+  isTransitioning = false;
+  isResetSequenceActive = false;
+  isFirstMenuLoad = true;
+  isIntroAnimating = false;
+  introCameraLookAt = new THREE.Vector3(0, -10, -5);
+
+  targetCamPos = new THREE.Vector3(0, 0, 0);
+  targetFOV = 80;
+  targetScrollIndex = 0;
+
+  baseScale = 1.0;
+  currentZoomPercent = 100;
+
+  overlayProgress = 0;
+  OVERLAY_DURATION = 1000;
+
+  transitionData = {
+    isActive: false, mode: null as string | null, mesh: null as any, meshId: null as string | null, meshName: null as string | null, startTime: 0, duration: 1000,
+    startWorldPos: new THREE.Vector3(), startWorldRot: new THREE.Quaternion(), startWorldScale: new THREE.Vector3(),
+    targetLocalPos: new THREE.Vector3(), targetLocalRot: new THREE.Euler(), targetLocalScale: new THREE.Vector3()
+  };
+
+  animationId: number | null = null;
+  resizeHandler: () => void;
+
+  constructor() {
+    this.scene.background = new THREE.Color(0xf5f5f7);
+    this.scene.add(this.modelGroup);
+    this.scene.add(this.menuGroup);
+
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.0); this.scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.0); dirLight.position.set(5, 10, 7.5); dirLight.castShadow = true; this.scene.add(dirLight);
+    const fillLight = new THREE.DirectionalLight(0xeef4ff, 0.0); fillLight.position.set(-5, 0, 5); this.scene.add(fillLight);
+    const backLight = new THREE.DirectionalLight(0xffffff, 0.0); backLight.position.set(0, 5, -10); this.scene.add(backLight);
+
+    this.resizeHandler = this.onWindowResize.bind(this);
+  }
+
+  init(container: HTMLElement) {
+    if (this.renderer) return;
+
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    container.appendChild(this.renderer.domElement);
+
+    const renderScene = new RenderPass(this.scene, this.camera);
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
+    this.bloomPass.threshold = 3.0; this.bloomPass.strength = 0.2; this.bloomPass.radius = 0.6;
+    const outputPass = new OutputPass();
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.addPass(renderScene); this.composer.addPass(this.bloomPass); this.composer.addPass(outputPass);
+
+    window.addEventListener('resize', this.resizeHandler);
+    this.startLoop();
+  }
+
+  dispose() {
+    if (this.animationId) cancelAnimationFrame(this.animationId);
+    window.removeEventListener('resize', this.resizeHandler);
+    this.renderer?.dispose();
+    this.composer?.dispose();
+  }
+
+  onWindowResize() {
+    this.camera.aspect = window.innerWidth / window.innerHeight;
+    this.camera.updateProjectionMatrix();
+    this.renderer?.setSize(window.innerWidth, window.innerHeight);
+    this.composer?.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  async loadCatalogData(onProgress: (p: number) => void) {
+    try {
+      const response = await fetch(VIEWER_CONFIG.modelPath + 'HD_catalog.yaml');
+      if (!response.ok) throw new Error("HD_catalog.yaml 파일을 찾을 수 없습니다.");
+      const yamlText = await response.text();
+      const parser = jsyaml.load || (jsyaml as any).default?.load;
+      const rawData = parser(yamlText) as any;
+      let robotList = [];
+      if (Array.isArray(rawData)) { robotList = rawData; }
+      else if (rawData.robots) {
+        robotList = rawData.robots;
+        if (rawData.settings) {
+          const s = rawData.settings;
+          if (s.mediapipe) {
+            if (s.mediapipe.connectors) Object.assign(VIEWER_CONFIG.visuals.mediapipe.connectors, s.mediapipe.connectors);
+            if (s.mediapipe.landmarks) Object.assign(VIEWER_CONFIG.visuals.mediapipe.landmarks, s.mediapipe.landmarks);
+          }
+          if (s.menu_glow) { VIEWER_CONFIG.visuals.menu_glow = s.menu_glow; }
+          else { VIEWER_CONFIG.visuals.menu_glow = { color: "#00a141", intensity: 10.0 }; }
+        }
+      }
+      this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
+      this.buildMenuGallery();
+      onProgress(100);
+    } catch (e) {
+      console.error("[DEBUG] 카탈로그 로드 실패:", e);
+      VIEWER_CONFIG.visuals.menu_glow = { color: "#00a141", intensity: 10.0 };
+      onProgress(100);
+    }
+  }
+
+  createRoundedRectShape(width: number, height: number, radius: number) {
+    const shape = new THREE.Shape(); const x = -width / 2; const y = -height / 2;
+    shape.moveTo(x, y + radius); shape.lineTo(x, y + height - radius); shape.quadraticCurveTo(x, y + height, x + radius, y + height);
+    shape.lineTo(x + width - radius, y + height); shape.quadraticCurveTo(x + width, y + height, x + width, y + height - radius);
+    shape.lineTo(x + width, y + radius); shape.quadraticCurveTo(x + width, y, x + width - radius, y); shape.lineTo(x + radius, y); shape.quadraticCurveTo(x, y, x, y + radius);
+    return shape;
+  }
+
+  buildMenuGallery() {
+    const RADIUS = 3.0; const Y_STEP = -0.7; const THETA_STEP = 0.6; const TOTAL_COUNT = this.CATALOG_DATA.length;
+    const panelWidth = 1.2; const panelHeight = 1.2; const shape = this.createRoundedRectShape(panelWidth, panelHeight, 0.05);
+    const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 5 });
+    geometry.center();
+    const posAttribute = geometry.attributes.position; const uvAttribute = geometry.attributes.uv;
+    for (let i = 0; i < posAttribute.count; i++) {
+      const x = posAttribute.getX(i); const y = posAttribute.getY(i); const z = posAttribute.getZ(i);
+      if (z > 0) { const u = (x + (panelWidth / 2)) / panelWidth; const v = (y + (panelHeight / 2)) / panelHeight; uvAttribute.setXY(i, u, v); }
+      else { uvAttribute.setXY(i, 0, 0); }
+    }
+    uvAttribute.needsUpdate = true;
+
+    this.CATALOG_DATA.forEach((item, index) => {
+      const theta = index * THETA_STEP; const x = RADIUS * Math.sin(theta); const z = RADIUS * Math.cos(theta); const y = index * Y_STEP;
+      const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512; const ctx = canvas.getContext('2d')!;
+      const texture = new THREE.CanvasTexture(canvas); texture.minFilter = THREE.LinearFilter; texture.magFilter = THREE.LinearFilter; texture.colorSpace = THREE.SRGBColorSpace;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.src = `${ASSETS_BASE_URL}textures/${item.id}.webp`;
+      const baseCanvas = document.createElement('canvas'); baseCanvas.width = 512; baseCanvas.height = 512; const baseCtx = baseCanvas.getContext('2d')!;
+
+      const drawContent = (textData: any) => {
+        const dataArray = Array.isArray(textData) ? textData : textData.split('').map((c: string) => ({ char: c, isScrambled: false }));
+        ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
+        ctx.font = 'bold 36px HYUNDAI, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
+        let currentX = 30; const baseY = 512 - 30;
+        dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = '#00ff24'; ctx.globalAlpha = 0.8; } else { ctx.fillStyle = '#00a141'; ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
+        ctx.globalAlpha = 1.0; texture.needsUpdate = true;
+      };
+
+      img.onload = () => {
+        const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
+        baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.5)"; baseCtx.stroke();
+        const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
+        const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
+        baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
+        drawContent(item.name);
+      };
+      img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 0.2)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
+
+      const glassSideMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide });
+      const glassFaceMat = new THREE.MeshPhysicalMaterial({ map: texture, color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide });
+      const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
+      mesh.position.set(x, y, z); mesh.lookAt(0, y, 0); mesh.rotation.y += Math.PI;
+      const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
+      mesh.userData = { isMenuItem: true, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos };
+      if (this.isFirstMenuLoad) { mesh.position.copy(offsetPos); glassFaceMat.opacity = 0; glassSideMat.opacity = 0; } else { mesh.position.copy(finalPos); }
+      this.menuGroup.add(mesh);
+    });
+    this.menuGroup.position.set(0, 0, -5.0); this.menuGroup.rotation.set(0, 0, 0);
+  }
+
+  async loadEnvAssets(onProgress: (p: number) => void) {
+    return new Promise<void>((resolve, reject) => {
+      new RGBELoader().setPath(VIEWER_CONFIG.envPath).load(VIEWER_CONFIG.envFile, (env) => {
+        env.mapping = THREE.EquirectangularReflectionMapping; this.scene.environment = env; onProgress(100); resolve();
+      }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
+    });
+  }
+
+  resolveConfigVariables(data: any) {
+    if (data.visuals) {
+      if (data.visuals.base_plate) Object.assign(VIEWER_CONFIG.visuals.base_plate, data.visuals.base_plate);
+      if (data.visuals.joint_rings) Object.assign(VIEWER_CONFIG.visuals.joint_rings, data.visuals.joint_rings);
+      if (data.visuals.debug !== undefined) VIEWER_CONFIG.visuals.debug = data.visuals.debug;
+    }
+    if (!data || !data.variables || !data.joints) return data.joints || data;
+    const vars = data.variables; const joints = data.joints;
+    const compute = (expr: string) => { let processed = expr.replace(/\$([a-zA-Z0-9_]+)/g, (m, varName) => (vars[varName] === undefined) ? '0' : vars[varName]); try { return new Function('return ' + processed)(); } catch (e) { return 0; } };
+    const traverse = (obj: any) => { for (let key in obj) { const val = obj[key]; if (typeof val === 'string' && val.includes('$')) obj[key] = compute(val); else if (typeof val === 'object' && val !== null) traverse(val); } }; traverse(joints); return joints;
+  }
+
+  async loadJointConfig() {
+    if (!VIEWER_CONFIG.configFile) return;
+    try {
+      const response = await fetch(VIEWER_CONFIG.modelPath + VIEWER_CONFIG.configFile); if (!response.ok) throw new Error("Config not found");
+      const yamlText = await response.text(); const rawData = jsyaml.load(yamlText) as any; let finalJointConfig = [];
+      if (rawData.selection) { if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(rawData.selection.tint_color).getHex(); if (rawData.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(rawData.selection.tint_alpha); }
+      if (rawData && (rawData.variables || rawData.visuals)) finalJointConfig = this.resolveConfigVariables(rawData); else if (Array.isArray(rawData)) finalJointConfig = rawData; else if (rawData && rawData.joints) finalJointConfig = rawData.joints;
+      if (finalJointConfig && finalJointConfig.length > 0) {
+        finalJointConfig.forEach((joint: any) => {
+          if (joint.id !== undefined) { joint.id = String(joint.id); if (!joint.id.endsWith('_joint')) { joint.id = joint.id + '_joint'; } }
+          if (joint.constraint && joint.constraint.target !== undefined) { joint.constraint.target = String(joint.constraint.target); if (!joint.constraint.target.endsWith('_joint')) { joint.constraint.target = joint.constraint.target + '_joint'; } }
+        });
+        this.JOINT_CONFIG = finalJointConfig; this.selectableNodeNames = this.JOINT_CONFIG.map(joint => joint.id.replace('_joint', ''));
+      }
+    } catch (e) { console.warn("Config Load Error", e); this.JOINT_CONFIG = []; }
+  }
+
+  createBaseGradient(parentObj: THREE.Object3D, config: any) {
+    if (!config || !config.enabled) return;
+    if (VIEWER_CONFIG.visuals.debug) { const geo = new THREE.CircleGeometry(config.radius, 32); const mat = new THREE.MeshBasicMaterial({ color: 0xff0000, wireframe: true, side: THREE.DoubleSide }); const mesh = new THREE.Mesh(geo, mat); mesh.rotation.x = -Math.PI / 2; parentObj.add(mesh); return; }
+    const vertexShader = `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`; const fragmentShader = `uniform vec4 colorInner; uniform vec4 colorOuter; varying vec2 vUv; void main() { float dist = distance(vUv, vec2(0.5)); float t = smoothstep(0.0, 0.5, dist); gl_FragColor = mix(colorInner, colorOuter, t); }`;
+    const geometry = new THREE.PlaneGeometry(config.radius * 2, config.radius * 2); const material = new THREE.ShaderMaterial({ uniforms: { colorInner: { value: new THREE.Vector4(...config.color_inner) }, colorOuter: { value: new THREE.Vector4(...config.color_outer) } }, vertexShader, fragmentShader, transparent: true, depthWrite: false, side: THREE.DoubleSide }); const mesh = new THREE.Mesh(geometry, material); mesh.rotation.x = -Math.PI / 2; parentObj.add(mesh);
+  }
+
+  createJointRing(parentObj: THREE.Object3D, jointId: string, visualConfig: any) {
+    if (!visualConfig || !visualConfig.enabled) return; const debugMode = VIEWER_CONFIG.visuals.debug; const geometry = new THREE.TorusGeometry(visualConfig.radius, visualConfig.tube, 32, 100); let material;
+    if (debugMode) { material = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, depthTest: false }); } else { const glowColor = new THREE.Color(visualConfig.color); glowColor.multiplyScalar(10.0); material = new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0, side: THREE.DoubleSide, toneMapped: false }); }
+    const ring = new THREE.Mesh(geometry, material); const jointConf = this.JOINT_CONFIG.find(j => j.id === jointId);
+    if (jointConf) { if (jointConf.axis === 'x') ring.rotation.y = Math.PI / 2; else if (jointConf.axis === 'y') ring.rotation.x = Math.PI / 2; } ring.visible = debugMode; parentObj.add(ring); this.jointRings[jointId] = ring;
+  }
+
+  async loadModelAssets(onProgress: (p: number) => void, specificFile: string | null = null) {
+    const fileToLoad = specificFile || VIEWER_CONFIG.modelFile;
+    if (fileToLoad === 'empty.gltf') { onProgress(100); return; }
+    await this.loadJointConfig();
+    return new Promise<void>((resolve, reject) => {
+      new GLTFLoader().setPath(VIEWER_CONFIG.modelPath).load(fileToLoad, (gltf) => {
+        const model = gltf.scene;
+        if (gltf.animations && gltf.animations.length > 0) { this.mixer = new THREE.AnimationMixer(model); gltf.animations.forEach((clip) => this.mixer!.clipAction(clip).play()); }
+        const box = new THREE.Box3().setFromObject(model); const center = box.getCenter(new THREE.Vector3()); const size = box.getSize(new THREE.Vector3());
+        this.baseScale = 0.5 / Math.max(size.x, size.y, size.z); model.scale.setScalar(this.baseScale);
+        const targetY = (box.min.y + size.y * 0.5) * this.baseScale;
+        model.position.set(-center.x * this.baseScale, -targetY, -center.z * this.baseScale);
+        model.updateMatrixWorld(true);
+        const visuals = VIEWER_CONFIG.visuals || {};
+        if (visuals.base_plate && visuals.base_plate.target) {
+          const baseJoint = model.getObjectByName(visuals.base_plate.target);
+          if (baseJoint) {
+            const basePos = new THREE.Vector3(); baseJoint.getWorldPosition(basePos);
+            model.position.x -= basePos.x; model.position.z -= basePos.z;
+          }
+        }
+        if (visuals.base_plate && visuals.base_plate.enabled) {
+          let targetObj = model; const pConf = visuals.base_plate;
+          if (pConf.target) { const found = model.getObjectByName(pConf.target); if (found) targetObj = found; }
+          this.createBaseGradient(targetObj, pConf);
+        }
+        this.JOINT_CONFIG.forEach(config => {
+          const foundObj = model.getObjectByName(config.id);
+          if (foundObj) {
+            foundObj.rotation.order = 'ZYX'; this.loadedJoints[config.id] = foundObj;
+            this.logicalTargets[config.id] = toDeg(foundObj.rotation[config.axis as 'x' | 'y' | 'z']);
+            this.createJointRing(foundObj, config.id, visuals.joint_rings);
+          }
+        });
+        model.traverse((m: any) => {
+          if (m.isMesh) {
+            if (m.material) m.material = m.material.clone();
+            if (m.geometry.type === 'TorusGeometry' || m.material.type === 'ShaderMaterial' || m.material.wireframe) { m.castShadow = false; m.receiveShadow = false; }
+            else {
+              m.castShadow = true; m.receiveShadow = true; m.material.envMapIntensity = 1.5;
+              if (m.material.metalness < 0.5) m.material.metalness = 1.0;
+              if (m.material.roughness > 0.5) m.material.roughness = 0.5;
+              m.material.needsUpdate = true;
+            }
+          }
+        });
+        this.modelGroup.add(model); resolve();
+      }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
+    });
+  }
+
+  // Anim functions
+  startLoop() {
+    const loop = () => {
+      this.animationId = requestAnimationFrame(loop);
+      this.renderFrame();
+    };
+    loop();
+  }
+
+  renderFrame() {
+    const nowTime = performance.now();
+    const delta = (nowTime - this.lastRenderTime) / 1000;
+    this.lastRenderTime = nowTime;
+
+    if (Math.abs(this.camera.fov - this.targetFOV) > 0.1) { this.camera.fov += (this.targetFOV - this.camera.fov) * 0.1; this.camera.updateProjectionMatrix(); }
+    if (!this.isIntroAnimating) { this.camera.position.lerp(this.targetCamPos, 0.1); }
+
+    const state = useViewerStore.getState();
+
+    if (state.appState === 'MENU') {
+      const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
+      this.menuGroup.rotation.y += (idealRotY - this.menuGroup.rotation.y) * 0.1; this.menuGroup.position.y += (idealPosY - this.menuGroup.position.y) * 0.1;
+      if (this.isIntroAnimating) { this.camera.lookAt(this.introCameraLookAt); } else { this.camera.lookAt(0, this.camera.position.y, -5); }
+    } else { this.camera.lookAt(0, 0, 0); }
+
+    if (this.mixer) this.mixer.update(delta);
+
+    // Apply store configs
+    this.currentZoomPercent += (state.targetZoomPercent - this.currentZoomPercent) * 0.05;
+    if (this.modelGroup.children.length > 0) this.modelGroup.scale.setScalar(this.currentZoomPercent / 100);
+    this.modelGroup.position.lerp(new THREE.Vector3(state.targetPositionX, state.targetPositionY, 0), 0.05);
+    this.modelGroup.rotation.x += (state.targetRotationX - this.modelGroup.rotation.x) * 0.05;
+    this.modelGroup.rotation.y += (state.targetRotationY - this.modelGroup.rotation.y) * 0.05;
+
+    this.updateJointAnimations();
+    this.updateSelectionFades(delta);
+    this.updateMenuGlowAnimations();
+
+    if (this.composer) this.composer.render(); else this.renderer?.render(this.scene, this.camera);
+  }
+
+  // Utils for animations
+  updateJointAnimations() {
+    const now = performance.now();
+    this.JOINT_CONFIG.forEach(config => {
+      const obj = this.loadedJoints[config.id]; if (!obj) return;
+      const anim = this.jointAnimations[config.id]; const axis = config.axis as 'x' | 'y' | 'z';
+      if (anim) {
+        const elapsed = now - anim.startTime;
+        if (anim.isGesture) {
+          if (elapsed > 200) {
+            const fadeProgress = (elapsed - 200) / 500;
+            if (fadeProgress >= 1) { if (this.jointRings[config.id]) this.jointRings[config.id].visible = false; delete this.jointAnimations[config.id]; }
+            else if (this.jointRings[config.id]) { (this.jointRings[config.id].material as any).opacity = (VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0) * (1 - fadeProgress); }
+          } else { if (this.jointRings[config.id]) (this.jointRings[config.id].material as any).opacity = VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0; }
+        } else {
+          const progress = Math.min(elapsed / anim.duration, 1.0);
+          if (anim.showRing && this.jointRings[config.id]) {
+            const maxTargetOpacity = VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0; let currentAlpha = 0;
+            if (progress < 0.2) currentAlpha = (progress / 0.2) * maxTargetOpacity; else if (progress > 0.8) currentAlpha = ((1.0 - progress) / 0.2) * maxTargetOpacity; else currentAlpha = maxTargetOpacity;
+            (this.jointRings[config.id].material as any).opacity = currentAlpha;
+          }
+          if (elapsed >= anim.duration) { obj.rotation[axis] = anim.endRad; if (anim.showRing && this.jointRings[config.id] && !VIEWER_CONFIG.visuals.debug) { this.jointRings[config.id].visible = false; (this.jointRings[config.id].material as any).opacity = 0; } delete this.jointAnimations[config.id]; return; }
+          const timeProgress = elapsed / anim.duration;
+          const easedProgress = gsap.parseEase("expo.inOut")(timeProgress);
+          obj.rotation[axis] = anim.startRad + (anim.endRad - anim.startRad) * easedProgress; return;
+        }
+      }
+      const targetDeg = this.logicalTargets[config.id];
+      if (targetDeg !== undefined) {
+        const targetRad = toRad(targetDeg); const currentRad = obj.rotation[axis]; const diff = targetRad - currentRad;
+        if (Math.abs(diff) > 0.0001) obj.rotation[axis] += diff * 0.1; else obj.rotation[axis] = targetRad;
+      }
+    });
+  }
+
+  updateSelectionFades(delta: number) {
+    if (this.selectionFades.size === 0) return; const speed = 1.0 / this.SELECTION_FADE_DURATION;
+    for (const [uuid, data] of this.selectionFades.entries()) {
+      const { mesh, target, current } = data; let next = current;
+      if (target > current) next = Math.min(target, current + speed * delta); else next = Math.max(target, current - speed * delta);
+      data.current = next; mesh.userData.selectionWeight = next;
+      const baseColor = new THREE.Color(this.selectionColor); const intensity = this.selectionAlpha * next;
+      baseColor.multiplyScalar(intensity); mesh.material.emissive.copy(baseColor);
+      if ((target === 0 && next === 0) || (target === 1 && next === 1)) this.selectionFades.delete(uuid);
+    }
+  }
+
+  updateMenuGlowAnimations() {
+    if (this.menuHoverFades.size === 0) return; const now = performance.now(); const keysToDelete = [];
+    const maxIntensity = typeof VIEWER_CONFIG.visuals.menu_glow?.intensity === 'number' ? VIEWER_CONFIG.visuals.menu_glow.intensity : parseFloat(String(VIEWER_CONFIG.visuals.menu_glow?.intensity || '10.0'));
+    for (const [uuid, data] of this.menuHoverFades.entries()) {
+      const { mesh, start, target, startTime, color } = data; const elapsed = now - startTime; let progress = elapsed / this.MENU_FADE_DURATION; if (progress > 1.0) progress = 1.0;
+      const currentIntensity = start + (target - start) * progress; const sideMat = mesh.material[1];
+      if (sideMat) {
+        sideMat.emissiveIntensity = currentIntensity; const glowColor = new THREE.Color(color); sideMat.emissive.copy(glowColor);
+        let tintRatio = currentIntensity / maxIntensity; if (tintRatio < 0) tintRatio = 0; if (tintRatio > 1) tintRatio = 1;
+        const baseColor = new THREE.Color(0xffffff); sideMat.color.copy(baseColor).lerp(glowColor, tintRatio * 0.5);
+      }
+      if (progress >= 1.0) { keysToDelete.push(uuid); }
+    }
+    keysToDelete.forEach(key => this.menuHoverFades.delete(key));
+  }
+
+  checkRaycast(normalizedX: number, normalizedY: number) {
+    if (this.selectableNodeNames.length === 0) return null;
+    const ndcX = ((1 - normalizedX) * 2) - 1; const ndcY = -(normalizedY * 2) + 1; this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const intersects = this.raycaster.intersectObjects(this.modelGroup.children, true);
+    for (const hit of intersects) { if (this.selectableNodeNames.includes(hit.object.name)) return hit.object; } return null;
+  }
+
+  checkMenuRaycast(normalizedX: number, normalizedY: number) {
+    const ndcX = ((1 - normalizedX) * 2) - 1; const ndcY = -(normalizedY * 2) + 1; this.menuRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const intersects = this.menuRaycaster.intersectObjects(this.menuGroup.children, false); if (intersects.length > 0) return intersects[0].object; return null;
+  }
+
+  playMenuIntroAnimation() {
+    this.isIntroAnimating = true;
+    const startCamPos = new THREE.Vector3(0, 12, 2);
+    const endCamPos = this.targetCamPos.clone();
+    const startLookAt = new THREE.Vector3(0, -12, -5);
+    const startZoom = 4.0;
+    const endZoom = 1.0;
+
+    this.camera.position.copy(startCamPos); this.introCameraLookAt.copy(startLookAt); this.camera.zoom = startZoom; this.camera.updateProjectionMatrix();
+
+    const items = this.menuGroup.children.filter(c => c.userData.isMenuItem); const totalItems = items.length;
+    const staggerTime = 0.12; const animDuration = 1.2;
+    const startItems = Math.floor(totalItems * (2 / 3)); const cameraStartTime = startItems * staggerTime;
+    const cameraDuration = ((totalItems - 1) * staggerTime + animDuration) - cameraStartTime;
+
+    let camProxy = { p: 0 };
+    gsap.to(camProxy, {
+      p: 1, duration: cameraDuration, delay: cameraStartTime, ease: "expo.inOut",
+      onUpdate: () => {
+        this.camera.position.lerpVectors(startCamPos, endCamPos, camProxy.p);
+        const currentEndLookAt = new THREE.Vector3(0, this.camera.position.y, -5);
+        this.introCameraLookAt.lerpVectors(startLookAt, currentEndLookAt, camProxy.p);
+        this.camera.zoom = startZoom + (endZoom - startZoom) * camProxy.p;
+        this.camera.updateProjectionMatrix();
+      },
+      onComplete: () => {
+        this.camera.position.copy(endCamPos); this.camera.zoom = endZoom; this.camera.updateProjectionMatrix();
+        this.isIntroAnimating = false; this.isFirstMenuLoad = false;
+      }
+    });
+
+    items.forEach((item, i) => {
+      let itemProxy = { p: 0 }; const order = (totalItems - 1) - i;
+      item.position.copy(item.userData.offsetPos);
+      const materials = Array.isArray((item as THREE.Mesh).material) ? (item as THREE.Mesh).material : [(item as THREE.Mesh).material];
+      materials.forEach((mat: any) => { if (mat) mat.opacity = 0; });
+
+      gsap.to(itemProxy, {
+        p: 1, duration: animDuration, delay: order * staggerTime, ease: "back.out(1.70158)",
+        onUpdate: () => {
+          item.position.lerpVectors(item.userData.offsetPos, item.userData.finalPos, itemProxy.p);
+          materials.forEach((mat: any) => { if (mat) mat.opacity = itemProxy.p; });
+        }
+      });
+    });
+  }
+
+  // Fade effects
+  registerFade(mesh: any, targetWeight: number) {
+    if (!this.selectionFades.has(mesh.uuid)) { this.selectionFades.set(mesh.uuid, { mesh: mesh, current: mesh.userData.selectionWeight || 0, target: targetWeight }); }
+    else { this.selectionFades.get(mesh.uuid).target = targetWeight; }
+  }
+
+  registerMenuFade(mesh: any, targetIntensity: number, colorHex: string | number) {
+    if (!mesh) return; let startIntensity = 0; const sideMat = mesh.material[1]; if (sideMat) { startIntensity = sideMat.emissiveIntensity; }
+    this.menuHoverFades.set(mesh.uuid, { mesh: mesh, startTime: performance.now(), start: startIntensity, target: targetIntensity, color: colorHex });
+  }
+
+  updateMenuHoverEffect(targetMesh: any) {
+    const glowConfig = VIEWER_CONFIG.visuals.menu_glow || { color: "#00a141", intensity: 10.0 };
+    const maxIntensity = typeof glowConfig.intensity === 'number' ? glowConfig.intensity : parseFloat(String(glowConfig.intensity));
+    if (this.currentHoverMesh && this.currentHoverMesh !== targetMesh) { this.registerMenuFade(this.currentHoverMesh, 0.0, glowConfig.color); }
+    if (targetMesh) {
+      if (this.currentHoverMesh !== targetMesh) {
+        this.registerMenuFade(targetMesh, maxIntensity, glowConfig.color);
+        if (targetMesh.userData.scrambler && targetMesh.userData.originalName) { targetMesh.userData.scrambler.setText(targetMesh.userData.originalName); }
+        this.currentHoverMesh = targetMesh;
+      }
+    } else { this.currentHoverMesh = null; }
+  }
+
+  applySelection(hitMesh: any) {
+    const store = useViewerStore.getState();
+    if (hitMesh) {
+      if (this.selectedMesh !== hitMesh) {
+        if (this.selectedMesh) this.registerFade(this.selectedMesh, 0);
+        this.selectedMesh = hitMesh; this.registerFade(this.selectedMesh, 1);
+        store.setSelectedPart(hitMesh.name.replace(/_/g, ' ').toUpperCase());
+      }
+    } else {
+      if (this.selectedMesh) { this.registerFade(this.selectedMesh, 0); this.selectedMesh = null; store.setSelectedPart("Ready"); }
+    }
+  }
+
+  // Animation Transition Wait Loop
+  waitForScrollAndPop() {
+    if (!this.transitionData.isActive || this.transitionData.mode !== 'autoScroll') return;
+    const Y_STEP = -0.7; const THETA_STEP = 0.6;
+    const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
+    const distRot = Math.abs(this.menuGroup.rotation.y - idealRotY); const distPos = Math.abs(this.menuGroup.position.y - idealPosY);
+
+    if (distRot < 0.01 && distPos < 0.01) {
+      this.menuGroup.rotation.y = idealRotY; this.menuGroup.position.y = idealPosY; this.transitionData.mode = 'toViewer'; this.scene.attach(this.transitionData.mesh);
+      this.transitionData.startWorldPos.copy(this.transitionData.mesh.position); this.transitionData.startWorldRot.copy(this.transitionData.mesh.quaternion); this.transitionData.startWorldScale.copy(this.transitionData.mesh.scale);
+      this.animateTransitionToViewer();
+    } else { requestAnimationFrame(this.waitForScrollAndPop.bind(this)); }
+  }
+
+  animateTransitionToViewer() {
+    if (!this.transitionData.isActive || this.transitionData.mode !== 'toViewer') return;
+    const targetPos = new THREE.Vector3(0, 0, -2.5); const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI); const targetScale = new THREE.Vector3(4, 4, 4);
+    let proxy = { p: 0 };
+    gsap.to(proxy, {
+      p: 1, duration: this.transitionData.duration / 1000, ease: "expo.inOut",
+      onUpdate: () => {
+        const eased = proxy.p;
+        this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetScale, eased);
+        const flashFactor = Math.pow(eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
+        this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; }); } });
+      },
+      onComplete: () => {
+        this.transitionData.isActive = false;
+        if (window.viewerController) {
+          window.viewerController.switchToViewer(this.transitionData.meshId, this.transitionData.meshName);
+        }
+      }
+    });
+  }
+
+  animateTransitionToMenu() {
+    if (!this.transitionData.isActive || this.transitionData.mode !== 'toMenu') return;
+    const tempObj = new THREE.Object3D();
+    tempObj.position.copy(this.transitionData.targetLocalPos); tempObj.rotation.copy(this.transitionData.targetLocalRot); tempObj.scale.copy(this.transitionData.targetLocalScale);
+    this.menuGroup.add(tempObj); this.menuGroup.updateMatrixWorld(true);
+    const targetWorldPos = new THREE.Vector3(); tempObj.getWorldPosition(targetWorldPos);
+    const targetWorldQuat = new THREE.Quaternion(); tempObj.getWorldQuaternion(targetWorldQuat);
+    const targetWorldScale = new THREE.Vector3(); tempObj.getWorldScale(targetWorldScale);
+    this.menuGroup.remove(tempObj);
+
+    let proxy = { p: 0 };
+    gsap.to(proxy, {
+      p: 1, duration: this.transitionData.duration / 1000, ease: "expo.inOut",
+      onUpdate: () => {
+        const eased = proxy.p;
+        this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetWorldPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
+        const flashFactor = Math.pow(1.0 - eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
+        this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
+      },
+      onComplete: () => { this.transitionData.isActive = false; this.menuGroup.attach(this.transitionData.mesh); this.transitionData.mesh.position.copy(this.transitionData.targetLocalPos); this.transitionData.mesh.rotation.copy(this.transitionData.targetLocalRot); this.transitionData.mesh.scale.copy(this.transitionData.targetLocalScale); this.transitionData.meshId = null; }
+    });
+  }
+
+  startTransitionToViewer(mesh: any) {
+    if (this.isTransitioning || this.transitionData.isActive) return;
+    this.transitionData.isActive = true; this.transitionData.mode = 'autoScroll';
+    this.transitionData.meshId = mesh.userData.id; this.transitionData.meshName = mesh.userData.name; this.transitionData.mesh = mesh;
+    const selectedIdx = this.CATALOG_DATA.findIndex((item: any) => item.id === this.transitionData.meshId);
+    if (selectedIdx !== -1) { this.targetScrollIndex = selectedIdx; }
+    this.waitForScrollAndPop();
+  }
+
+  clearViewerMemory() {
+    while (this.modelGroup.children.length > 0) {
+      const child = this.modelGroup.children[0];
+      child.traverse((node: any) => { if (node.isMesh) { if (node.geometry) node.geometry.dispose(); if (node.material) { if (Array.isArray(node.material)) node.material.forEach((m: any) => m.dispose()); else node.material.dispose(); } } });
+      this.modelGroup.remove(child);
+    }
+    this.JOINT_CONFIG = []; this.selectableNodeNames = []; this.selectedMesh = null; this.selectionFades.clear();
+    if (this.mixer) { this.mixer.stopAllAction(); this.mixer = null; }
+    for (let key in this.loadedJoints) delete this.loadedJoints[key];
+    for (let key in this.jointRings) { if (this.jointRings[key].geometry) this.jointRings[key].geometry.dispose(); if ((this.jointRings[key] as any).material) (this.jointRings[key] as any).material.dispose(); delete this.jointRings[key]; }
+    for (let key in this.logicalTargets) delete this.logicalTargets[key];
+    for (let key in this.jointAnimations) delete this.jointAnimations[key];
+    this.isResetSequenceActive = false;
+  }
+
+  mapRangeClamped(value: number, inMin: number, inMax: number, outMin: number, outMax: number) {
+    const trueMin = Math.min(inMin, inMax); const trueMax = Math.max(inMin, inMax); const clampedVal = Math.max(trueMin, Math.min(trueMax, value));
+    if (Math.abs(inMax - inMin) < 0.0001) return outMin; return (clampedVal - inMin) * (outMax - outMin) / (inMax - inMin) + outMin;
+  }
+
+  getDynamicLimits(config: any) {
+    if (!config.limits) return null;
+    let curMin = config.limits[0]; let curMax = config.limits[1];
+    if (config.constraint && config.constraint.target) {
+      const targetConfig = this.JOINT_CONFIG.find(j => j.id === config.constraint.target);
+      if (targetConfig) {
+        const targetVal = this.logicalTargets[targetConfig.id] ?? 0; const c = config.constraint;
+        if (c.minRef) curMin = this.mapRangeClamped(targetVal, c.minRef.src[0], c.minRef.src[1], c.minRef.dst[0], c.minRef.dst[1]);
+        if (c.maxRef) curMax = this.mapRangeClamped(targetVal, c.maxRef.src[0], c.maxRef.src[1], c.maxRef.dst[0], c.maxRef.dst[1]);
+      }
+    }
+    return [Math.max(config.limits[0], curMin), Math.min(config.limits[1], curMax)];
+  }
+
+  controlJointWithGesture(jointId: string, deltaVal: number) {
+    const config = this.JOINT_CONFIG.find(j => j.id === jointId); if (!config) return;
+    const obj = this.loadedJoints[jointId]; if (!obj) return;
+    let currentTargetDeg = this.logicalTargets[jointId] !== undefined ? this.logicalTargets[jointId] : toDeg(obj.rotation[config.axis as 'x' | 'y' | 'z']);
+    let nextDeg = currentTargetDeg + deltaVal; const dynamicLimits = this.getDynamicLimits(config);
+    if (dynamicLimits) { const [min, max] = dynamicLimits; if (nextDeg < min) nextDeg = min; if (nextDeg > max) nextDeg = max; }
+    this.logicalTargets[jointId] = nextDeg;
+    if (this.jointRings[jointId] && !VIEWER_CONFIG.visuals.debug) {
+      this.jointRings[jointId].visible = true; (this.jointRings[jointId].material as any).opacity = 0.8;
+      if (!this.jointAnimations[jointId]) { this.jointAnimations[jointId] = { startTime: performance.now(), duration: 500, isGesture: true }; }
+      else { this.jointAnimations[jointId].startTime = performance.now(); this.jointAnimations[jointId].isGesture = true; }
+    }
+  }
+
+  resetAllJoints() {
+    const now = performance.now();
+    this.JOINT_CONFIG.forEach(config => {
+      const obj = this.loadedJoints[config.id]; if (!obj) return;
+      let currentDeg = this.logicalTargets[config.id] ?? 0; let targetDeg = 0;
+      const limits = this.getDynamicLimits(config); if (limits === null) targetDeg = Math.round(currentDeg / 360) * 360; else targetDeg = 0;
+      this.logicalTargets[config.id] = targetDeg;
+      this.jointAnimations[config.id] = { startTime: now, startRad: obj.rotation[config.axis as 'x' | 'y' | 'z'], endRad: toRad(targetDeg), duration: 2000, showRing: false };
+      if (this.jointRings[config.id] && !VIEWER_CONFIG.visuals.debug) this.jointRings[config.id].visible = false;
+    });
+  }
+}
+
+export const threeEngine = new ThreeEngine();
+
+// Window reference mapping for callbacks
+declare global { interface Window { viewerController: any; } }

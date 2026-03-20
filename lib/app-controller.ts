@@ -235,6 +235,7 @@ export class AppController {
                 }
                 if (handedness === "Unknown") { if (rawLandmarks[0].x > 0.5) handedness = "Left"; else handedness = "Right"; }
                 const landmarks = mediaPipeEngine.smoothers[handedness as 'Left'|'Right'].smooth(rawLandmarks, nowSec);
+                if (!landmarks) continue;
                 let gestureName = "None";
                 if (this.results.gestures && this.results.gestures[i] && this.results.gestures[i].length > 0) gestureName = this.results.gestures[i][0].categoryName;
 

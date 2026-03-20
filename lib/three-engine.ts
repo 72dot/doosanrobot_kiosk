@@ -306,7 +306,7 @@ class ThreeEngine {
           }
         }
         if (visuals.base_plate && visuals.base_plate.enabled) {
-          let targetObj = model; const pConf = visuals.base_plate;
+          let targetObj: THREE.Object3D = model; const pConf = visuals.base_plate;
           if (pConf.target) { const found = model.getObjectByName(pConf.target); if (found) targetObj = found; }
           this.createBaseGradient(targetObj, pConf);
         }
@@ -485,7 +485,7 @@ class ThreeEngine {
     items.forEach((item, i) => {
       let itemProxy = { p: 0 }; const order = (totalItems - 1) - i;
       item.position.copy(item.userData.offsetPos);
-      const materials = Array.isArray((item as THREE.Mesh).material) ? (item as THREE.Mesh).material : [(item as THREE.Mesh).material];
+      const materials: any[] = Array.isArray((item as THREE.Mesh).material) ? (item as THREE.Mesh).material as any[] : [(item as THREE.Mesh).material];
       materials.forEach((mat: any) => { if (mat) mat.opacity = 0; });
 
       gsap.to(itemProxy, {

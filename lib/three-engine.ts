@@ -81,19 +81,14 @@ class ThreeEngine {
     this.camera.layers.enable(1);
     this.menuRaycaster.layers.set(1);
 
-    // 0.0이었던 조명을 본래 값으로 원상 복구합니다.
-    // 이 조명들은 레이어 0번에만 존재하므로, 레이어 1번의 메뉴에는 절대 영향을 주지 않고 로봇팔만 강하게 밝혀줍니다.
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6); this.scene.add(ambientLight);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 2.0); 
-    dirLight.position.set(5, 10, 7.5); 
-    dirLight.castShadow = true; 
-    dirLight.shadow.mapSize.width = 2048; // 그림자 해상도를 대폭 상향
-    dirLight.shadow.mapSize.height = 2048; 
-    dirLight.shadow.bias = -0.001; // 사선 패턴(Shadow Acne) 완벽 방지
-    this.scene.add(dirLight);
-    const fillLight = new THREE.DirectionalLight(0xeef4ff, 1.0); fillLight.position.set(-5, 0, 5); this.scene.add(fillLight);
-    const backLight = new THREE.DirectionalLight(0xffffff, 1.5); backLight.position.set(0, 5, -10); this.scene.add(backLight);
-
+    // 로봇팔 전용 라이트
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.0); this.scene.add(ambientLight);
+    const frontLight = new THREE.DirectionalLight(0xffffff, 0.03); frontLight.position.set(5, 10, 7.5); frontLight.castShadow = true; this.scene.add(frontLight);
+    frontLight.shadow.bias = -0.001; // 표면 사선 방지
+    const leftLight = new THREE.DirectionalLight(0xffffff, 0.01); leftLight.position.set(-5, 0, 5); leftLight.castShadow = true; this.scene.add(leftLight);
+    leftLight.shadow.bias = -0.001; // 표면 사선 방지
+    const topLight = new THREE.DirectionalLight(0xffffff, 0.02); topLight.position.set(0, 5, -10); topLight.castShadow = true; this.scene.add(topLight);
+    topLight.shadow.bias = -0.001; // 표면 사선 방지
     this.resizeHandler = this.onWindowResize.bind(this);
   }
 
@@ -220,10 +215,10 @@ class ThreeEngine {
       const glassSideMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide });
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ map: texture, color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
-      
+
       // 조명 연산에서 제외시키기 위해 썸네일 메뉴들을 1번 레이어에 단독 배치합니다.
-      mesh.layers.set(1); 
-      
+      mesh.layers.set(1);
+
       mesh.position.set(x, y, z); mesh.lookAt(0, y, 0); mesh.rotation.y += Math.PI;
       const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
       mesh.userData = { isMenuItem: true, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos };
@@ -323,9 +318,9 @@ class ThreeEngine {
             if (m.material) m.material = m.material.clone();
             if (m.geometry.type === 'TorusGeometry' || m.material.type === 'ShaderMaterial' || m.material.wireframe) { m.castShadow = false; m.receiveShadow = false; }
             else {
-              m.castShadow = true; m.receiveShadow = true; m.material.envMapIntensity = 1.5;
-              if (m.material.metalness < 0.5) m.material.metalness = 1.0;
-              if (m.material.roughness > 0.5) m.material.roughness = 0.5;
+              m.castShadow = true; m.receiveShadow = true;
+              m.material.metalness = 0.2;
+              m.material.roughness = 0.6;
               m.material.needsUpdate = true;
             }
           }

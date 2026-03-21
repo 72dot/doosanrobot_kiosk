@@ -101,6 +101,10 @@ export class AppController {
     threeEngine.isTransitioning = true; 
     state.clearLoadingLog();
     state.setLoading(true); 
+
+    // Preloader 페이드인 대기 (완전히 덮인 후 화면 뒤 교체)
+    await new Promise(resolve => setTimeout(resolve, 500));
+
     threeEngine.clearViewerMemory();
     
     while (threeEngine.menuGroup.children.length > 0) { 
@@ -144,7 +148,12 @@ export class AppController {
     threeEngine.isTransitioning = true;
     const selectedIdx = threeEngine.CATALOG_DATA.findIndex((item: any) => item.id === modelId); if (selectedIdx !== -1) { threeEngine.targetScrollIndex = selectedIdx; }
     state.clearLoadingLog();
-    state.setLoading(true); threeEngine.bloomPass.strength = 0.2;
+    state.setLoading(true); 
+
+    // Preloader 페이드인 대기 (완전히 덮인 후 화면 뒤 교체)
+    await new Promise(resolve => setTimeout(resolve, 500));
+
+    threeEngine.bloomPass.strength = 0.2;
     if (threeEngine.transitionData.mesh && threeEngine.transitionData.mesh.parent === threeEngine.scene) {
         threeEngine.scene.remove(threeEngine.transitionData.mesh);
         if (threeEngine.transitionData.mesh.geometry) threeEngine.transitionData.mesh.geometry.dispose();

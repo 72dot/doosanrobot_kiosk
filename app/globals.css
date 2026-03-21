@@ -1,10 +1,12 @@
 @import "tailwindcss";
+
 @theme {
-  --color-hd-primary: var(--color1);
-  --color-hd-secondary: var(--color2);
-  --color-hd-bg: var(--color3);
-  --color-hd-gray: var(--color4);
-  --color-hd-light: var(--color5);
+    --color-hd-primary: var(--color1);
+    --color-hd-secondary: var(--color2);
+    --color-hd-bg: var(--color3);
+    --color-hd-gray: var(--color4);
+    --color-hd-light: var(--color5);
+    --shadow-glass: rgba(0, 0, 0, 0.1) 0px 8px 32px, rgba(255, 255, 255, 0.5) 0px 1px 0px inset;
 }
 
 @font-face {
@@ -19,6 +21,7 @@
     src: url('/viewer/fonts/HYUNDAIBold.woff2') format('woff2');
     font-style: normal;
 }
+
 :root {
     --color1: #00a141;
     --color2: #00ff24;
@@ -55,15 +58,90 @@ canvas {
     font-variation-settings: 'wght' 500, 'GRAD' 200;
 }
 
-.ticker-window { height: 1em; width: 0.6em; overflow: hidden; position: relative; text-align: right; transition: opacity 0.2s; mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%); }
-.ticker-strip { margin: 0; padding: 0; list-style: none; position: absolute; top: 0; left: 0; width: 100%; transition: transform 0.25s cubic-bezier(0.87, 0, 0.13, 1); }
-.ticker-strip li { vertical-align: 5px; height: 1em; display: flex; justify-content: center; align-items: center; padding-top: 5px; }
+.ticker-window {
+    height: 1em;
+    width: 0.6em;
+    overflow: hidden;
+    position: relative;
+    text-align: right;
+    transition: opacity 0.2s;
+    mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%);
+}
 
-.control-row { position: relative; padding-top: 20px; }
-.control-group { display: flex; gap: 0; border: 1px solid rgba(200, 200, 200, 0.3); background: rgba(255, 255, 255, 0.6); backdrop-filter: blur(10px); border-radius: 6px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1); }
-.ctrl-btn { width: 30px; height: 30px; color: var(--color1); font-size: 1.2rem; cursor: pointer; display: flex; justify-content: center; align-items: center; transition: opacity 0.2s, background-color 0.2s; }
-.ctrl-btn.disabled { opacity: 0.3 !important; pointer-events: none; cursor: default; }
-.ctrl-btn .material-symbols-outlined { color: var(--color4); margin-top: -3px; }
-.ctrl-btn:first-child { border-right: 1px solid #eee; }
-.ctrl-btn:last-child { border-left: 1px solid var(--color3); }
-.ctrl-label { position: absolute; top: 0; left: 5px; color: var(--color1); font-size: 0.7rem; font-weight: bold; pointer-events: none; text-shadow: 0 0 2px rgba(255, 255, 255, 1); white-space: nowrap; }
+.ticker-strip {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    transition: transform 0.25s cubic-bezier(0.87, 0, 0.13, 1);
+}
+
+.ticker-strip li {
+    vertical-align: 5px;
+    height: 1em;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding-top: 5px;
+}
+
+.control-row {
+    position: relative;
+    padding-top: 20px;
+}
+
+.control-group {
+    display: flex;
+    gap: 0;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    background: rgba(255, 255, 255, 0.6);
+    backdrop-filter: blur(10px);
+    border-radius: 6px;
+    box-shadow: var(--shadow-glass);
+}
+
+.ctrl-btn {
+    width: 30px;
+    height: 30px;
+    color: var(--color1);
+    font-size: 1.2rem;
+    cursor: pointer;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    transition: opacity 0.2s, background-color 0.2s;
+}
+
+.ctrl-btn.disabled {
+    opacity: 0.3 !important;
+    pointer-events: none;
+    cursor: default;
+}
+
+.ctrl-btn .material-symbols-outlined {
+    color: var(--color4);
+    margin-top: -3px;
+}
+
+.ctrl-btn:first-child {
+    border-right: 1px solid #eee;
+}
+
+.ctrl-btn:last-child {
+    border-left: 1px solid var(--color3);
+}
+
+.ctrl-label {
+    position: absolute;
+    top: 0;
+    left: 5px;
+    color: var(--color1);
+    font-size: 0.7rem;
+    font-weight: bold;
+    pointer-events: none;
+    text-shadow: 0 0 2px rgba(255, 255, 255, 1);
+    white-space: nowrap;
+}

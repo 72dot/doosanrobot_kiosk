@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -230,7 +230,7 @@ class ThreeEngine {
 
   async loadEnvAssets(onProgress: (p: number) => void) {
     return new Promise<void>((resolve, reject) => {
-      new RGBELoader().setPath(VIEWER_CONFIG.envPath).load(VIEWER_CONFIG.envFile, (env) => {
+      new HDRLoader().setPath(VIEWER_CONFIG.envPath).load(VIEWER_CONFIG.envFile, (env) => {
         env.mapping = THREE.EquirectangularReflectionMapping; this.scene.environment = env; onProgress(100); resolve();
       }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
     });
@@ -319,6 +319,7 @@ class ThreeEngine {
             if (m.geometry.type === 'TorusGeometry' || m.material.type === 'ShaderMaterial' || m.material.wireframe) { m.castShadow = false; m.receiveShadow = false; }
             else {
               m.castShadow = true; m.receiveShadow = true;
+              //m.material.envMapIntensity = 1.5;
               m.material.metalness = 0.2;
               m.material.roughness = 0.6;
               m.material.needsUpdate = true;

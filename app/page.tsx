@@ -17,7 +17,7 @@ export default function Home() {
       threeEngine.init(containerRef.current);
     }
 
-    const KIOSK_MODE = false;
+    const KIOSK_MODE = true;
     const camPreview = document.getElementById("cam-preview") as HTMLVideoElement | null;
     if (KIOSK_MODE) {
       document.body.style.cursor = "none";

@@ -6,7 +6,7 @@ import { useViewerStore } from '../store/useViewerStore';
 import { VIEWER_CONFIG, ASSETS_BASE_URL } from '../lib/config';
 
 export function Header() {
-  const { appState } = useViewerStore();
+  const { appState, isLoadingVisible } = useViewerStore();
   const titleRef = useRef<HTMLSpanElement>(null);
   const scramblerRef = useRef<TitleTextScramble | null>(null);
 
@@ -17,14 +17,14 @@ export function Header() {
   }, []);
 
   useEffect(() => {
-    if (scramblerRef.current) {
+    if (scramblerRef.current && !isLoadingVisible) {
       if (appState === 'MENU') {
         scramblerRef.current.setText('ROBOT GALLERY');
       } else {
         scramblerRef.current.setText(VIEWER_CONFIG.title);
       }
     }
-  }, [appState]);
+  }, [appState, isLoadingVisible]);
 
   return (
     <div id="hdrobotics-logo" className="absolute top-0 left-[30px] flex items-center h-[100px] pointer-events-none z-[100]">

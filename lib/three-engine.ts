@@ -81,14 +81,20 @@ class ThreeEngine {
     this.camera.layers.enable(1);
     this.menuRaycaster.layers.set(1);
 
-    // 로봇팔 전용 라이트
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.0); this.scene.add(ambientLight);
-    const frontLight = new THREE.DirectionalLight(0xffffff, 0.03); frontLight.position.set(5, 10, 7.5); frontLight.castShadow = true; this.scene.add(frontLight);
-    frontLight.shadow.bias = -0.001; // 표면 사선 방지
-    const leftLight = new THREE.DirectionalLight(0xffffff, 0.01); leftLight.position.set(-5, 0, 5); leftLight.castShadow = true; this.scene.add(leftLight);
-    leftLight.shadow.bias = -0.001; // 표면 사선 방지
-    const topLight = new THREE.DirectionalLight(0xffffff, 0.02); topLight.position.set(0, 5, -10); topLight.castShadow = true; this.scene.add(topLight);
-    topLight.shadow.bias = -0.001; // 표면 사선 방지
+    // 조명 설정
+    const lights = [
+      { type: 'Ambient', color: 0xffffff, intensity: 0.0 },
+      { type: 'Directional', color: 0xffffff, intensity: 0.03, pos: [5, 10, 7.5], shadow: true },
+      { type: 'Directional', color: 0xffffff, intensity: 0.01, pos: [-5, 0, 5], shadow: true },
+      { type: 'Directional', color: 0xffffff, intensity: 0.02, pos: [0, 5, -10], shadow: true }
+    ];
+
+    lights.forEach(l => {
+      const light = l.type === 'Ambient' ? new THREE.AmbientLight(l.color, l.intensity) : new THREE.DirectionalLight(l.color, l.intensity);
+      if (l.pos) light.position.set(l.pos[0], l.pos[1], l.pos[2]);
+      if (l.shadow && light instanceof THREE.DirectionalLight) { light.castShadow = true; light.shadow.bias = -0.001; }
+      this.scene.add(light);
+    });
     this.resizeHandler = this.onWindowResize.bind(this);
   }
 
@@ -107,8 +113,8 @@ class ThreeEngine {
     container.appendChild(this.renderer.domElement);
 
     const renderScene = new RenderPass(this.scene, this.camera);
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 1.5, 0.4, 0.85);
-    this.bloomPass.threshold = 3.0; this.bloomPass.strength = 0.2; this.bloomPass.radius = 0.6;
+    const bloomParams = { strength: 0.01, radius: 0.0, threshold: 5.59 };
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
     const outputPass = new OutputPass();
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(renderScene); this.composer.addPass(this.bloomPass); this.composer.addPass(outputPass);
@@ -212,8 +218,9 @@ class ThreeEngine {
       };
       img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 0.2)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
 
-      const glassSideMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide });
-      const glassFaceMat = new THREE.MeshPhysicalMaterial({ map: texture, color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide });
+      const glassParams = { color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide };
+      const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
+      const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
 
       // 조명 연산에서 제외시키기 위해 썸네일 메뉴들을 1번 레이어에 단독 배치합니다.
@@ -319,10 +326,7 @@ class ThreeEngine {
             if (m.geometry.type === 'TorusGeometry' || m.material.type === 'ShaderMaterial' || m.material.wireframe) { m.castShadow = false; m.receiveShadow = false; }
             else {
               m.castShadow = true; m.receiveShadow = true;
-              //m.material.envMapIntensity = 1.5;
-              m.material.metalness = 0.2;
-              m.material.roughness = 0.6;
-              m.material.needsUpdate = true;
+              Object.assign(m.material, { metalness: 0.2, roughness: 0.6, needsUpdate: true });
             }
           }
         });

@@ -27,7 +27,6 @@ export function WebcamPreview() {
         ref={canvasRef}
         id="output-canvas"
         className="flip absolute top-0 left-0 w-full h-full z-[1000] pointer-events-none"
-        style={{ opacity: isOverlayOpen ? 0 : 1 }}
       />
     </>
   );

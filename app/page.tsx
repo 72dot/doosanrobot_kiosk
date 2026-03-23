@@ -5,7 +5,6 @@ import { Preloader } from '@/components/Preloader';
 import { Header } from '@/components/Header';
 import { Overlay } from '@/components/Overlay';
 import { StatusPanel } from '@/components/StatusPanel';
-import { Controls } from '@/components/Controls';
 import { WebcamPreview } from '@/components/WebcamPreview';
 import { threeEngine } from '@/lib/three-engine';
 
@@ -45,7 +44,6 @@ export default function Home() {
       <div id="ui-content" className="w-full h-full">
         <Overlay />
         <Header />
-        <Controls />
         <StatusPanel />
         <WebcamPreview />
       </div>

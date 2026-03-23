@@ -20,13 +20,19 @@ export function StatusPanel() {
   const scramblers = useRef<{ part?: TextScramble, mode?: TextScramble, left?: TextScramble, right?: TextScramble }>({});
 
   useEffect(() => {
-    if (partRef.current && !scramblers.current.part) scramblers.current.part = new TextScramble(partRef.current);
     if (modeRef.current && !scramblers.current.mode) scramblers.current.mode = new TextScramble(modeRef.current);
     if (leftRef.current && !scramblers.current.left) scramblers.current.left = new TextScramble(leftRef.current);
     if (rightRef.current && !scramblers.current.right) scramblers.current.right = new TextScramble(rightRef.current);
   }, []);
 
-  useEffect(() => { if (selectedPart) scramblers.current.part?.setText(selectedPart); }, [selectedPart]);
+  useEffect(() => {
+    if (selectedPart && partRef.current) {
+      if (!scramblers.current.part || scramblers.current.part.el !== partRef.current) {
+        scramblers.current.part = new TextScramble(partRef.current);
+      }
+      scramblers.current.part.setText(selectedPart);
+    }
+  }, [selectedPart, appState]);
   useEffect(() => { if (gestureModeStr) scramblers.current.mode?.setText(gestureModeStr); }, [gestureModeStr]);
   useEffect(() => { if (gestureLeftStr) scramblers.current.left?.setText(gestureLeftStr); }, [gestureLeftStr]);
   useEffect(() => { if (gestureRightStr) scramblers.current.right?.setText(gestureRightStr); }, [gestureRightStr]);

@@ -13,14 +13,14 @@ function LogItem({ log }: { log: any }) {
   useEffect(() => {
     if (labelRef.current && !scramblers.current.label) scramblers.current.label = new TextScramble(labelRef.current);
     if (statusRef.current && !scramblers.current.status) scramblers.current.status = new TextScramble(statusRef.current);
-    
+
     if (log.label) scramblers.current.label?.setText(log.label);
   }, [log.label]);
 
   useEffect(() => {
     if (log.status) scramblers.current.status?.setText(log.status);
     if (statusRef.current) {
-        statusRef.current.style.color = log.isComplete ? 'var(--color1)' : '';
+      statusRef.current.style.color = log.isComplete ? 'var(--color1)' : '';
     }
   }, [log.status, log.isComplete]);
 
@@ -48,8 +48,8 @@ export function Preloader() {
   }, [loadingPercent]);
 
   const p = Math.floor(Math.min(100, Math.max(0, loadingPercent)));
-  const h = Math.floor(p / 100); 
-  const t = Math.floor((p % 100) / 10); 
+  const h = Math.floor(p / 100);
+  const t = Math.floor((p % 100) / 10);
   const o = p % 10;
 
   return (
@@ -60,21 +60,21 @@ export function Preloader() {
         isLoadingVisible ? "flex opacity-100" : "flex opacity-0 pointer-events-none"
       )}
     >
-      <div id="preloader-bg-counter" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center text-[8rem] font-bold text-[var(--color2)] drop-shadow-[0_0_5px_var(--color5)] z-10 opacity-70 pointer-events-none h-[1em] leading-[1em]">
+      <div id="preloader-bg-counter" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center text-[8rem] font-bold text-[var(--color2)] glow-triple z-10 opacity-40 pointer-events-none h-[1em] leading-[1em]">
         <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 ? 0 : 1 }}>
           <ul className="ticker-strip" style={{ transform: `translateY(-${h}em)` }}><li></li><li>1</li></ul>
         </div>
         <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 && t === 0 ? 0 : 1 }}>
           <ul className="ticker-strip" style={{ transform: `translateY(-${t}em)` }}>
-            {[0,1,2,3,4,5,6,7,8,9].map(n => <li key={n}>{n}</li>)}
+            {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <li key={n}>{n}</li>)}
           </ul>
         </div>
         <div className="ticker-window transition-opacity duration-200">
           <ul className="ticker-strip" style={{ transform: `translateY(-${o}em)` }}>
-            {[0,1,2,3,4,5,6,7,8,9].map(n => <li key={n}>{n}</li>)}
+            {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <li key={n}>{n}</li>)}
           </ul>
         </div>
-        <div className="text-[4rem] h-[1em] flex items-end ml-[0.1em] pt-[20px]">%</div>
+        <div className="text-[4rem] h-[1em] flex items-end ml-[0.1em] relative top-[10px]">%</div>
       </div>
 
       <div id="preloader-log" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-center w-[300px] z-20">
@@ -82,10 +82,10 @@ export function Preloader() {
           <LogItem key={i} log={log} />
         ))}
       </div>
-      
+
       <svg id="preloader-svg" viewBox="0 0 440 440" className={clsx("w-[440px] h-[440px] -rotate-90 transition-opacity duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]", isLoadingVisible && loadingPercent < 100 ? "opacity-100" : "opacity-0")}>
         <circle className="fill-none stroke-none" cx="220" cy="220" r="200" />
-        <circle ref={ringRef} className="fill-none stroke-[var(--color2)] stroke-[10px] stroke-opacity-50 drop-shadow-[0_0_5px_var(--color5)] transition-[stroke-dashoffset] duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]" cx="220" cy="220" r="200" />
+        <circle ref={ringRef} className="loader-circle glow-triple transition-[stroke-dashoffset] duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]" cx="220" cy="220" r="200" />
       </svg>
     </div>
   );

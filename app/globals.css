@@ -58,6 +58,12 @@ canvas {
     font-variation-settings: 'wght' 500, 'GRAD' 200;
 }
 
+.material-symbols-outlined.fill {
+    font-variation-settings: 'FILL' 1;
+}
+
+
+.flex-1 .material-symbols-outlined,
 .label>.material-symbols-outlined {
     vertical-align: -0.15em;
 }

@@ -37,6 +37,9 @@ interface ViewerState {
 
   isOverlayOpen: boolean;
   setOverlayOpen: (isOpen: boolean) => void;
+
+  isErasing: boolean;
+  setErasing: (erasing: boolean) => void;
 }
 
 export const useViewerStore = create<ViewerState>((set) => ({
@@ -76,5 +79,8 @@ export const useViewerStore = create<ViewerState>((set) => ({
   clearLoadingLog: () => set({ loadingLog: [] }),
 
   isOverlayOpen: false,
-  setOverlayOpen: (isOpen) => set({ isOverlayOpen: isOpen })
+  setOverlayOpen: (isOpen) => set({ isOverlayOpen: isOpen }),
+
+  isErasing: false,
+  setErasing: (erasing) => set({ isErasing: erasing })
 }));

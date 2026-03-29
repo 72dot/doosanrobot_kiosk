@@ -34,7 +34,7 @@ function LogItem({ log }: { log: any }) {
 }
 
 export function Preloader() {
-  const { isLoadingVisible, loadingPercent, loadingLog } = useViewerStore();
+  const { isLoadingVisible, loadingPercent, loadingLog, isErasing } = useViewerStore();
   const ringRef = useRef<SVGCircleElement>(null);
 
   useEffect(() => {
@@ -42,10 +42,22 @@ export function Preloader() {
       const radius = ringRef.current.r.baseVal.value;
       const circumference = 2 * Math.PI * radius;
       ringRef.current.style.strokeDasharray = `${circumference}`;
-      const offset = circumference - (loadingPercent / 100) * circumference;
-      ringRef.current.style.strokeDashoffset = `${offset}`;
+      
+      if (isErasing) {
+         ringRef.current.style.strokeDashoffset = `-${circumference}`;
+      } else {
+         const offset = circumference - (loadingPercent / 100) * circumference;
+         if (loadingPercent === 0) {
+           ringRef.current.style.transition = 'none';
+           ringRef.current.style.strokeDashoffset = `${offset}`;
+           void ringRef.current.getBoundingClientRect(); // 강제 리플로우 연산
+           ringRef.current.style.transition = '';
+         } else {
+           ringRef.current.style.strokeDashoffset = `${offset}`;
+         }
+      }
     }
-  }, [loadingPercent]);
+  }, [loadingPercent, isErasing]);
 
   const p = Math.floor(Math.min(100, Math.max(0, loadingPercent)));
   const h = Math.floor(p / 100);
@@ -56,7 +68,7 @@ export function Preloader() {
     <div
       id="preloader-overlay"
       className={clsx(
-        "absolute top-0 left-0 w-full h-full bg-[var(--color3)] z-[9999] flex-col justify-center items-center transition-opacity duration-500 ease-[cubic-bezier(0.87,0,0.13,1)]",
+        "absolute top-0 left-0 w-full h-full bg-[var(--color3)] z-[9999] flex-col justify-center items-center transition-opacity duration-300 ease-[cubic-bezier(0.87,0,0.13,1)]",
         isLoadingVisible ? "flex opacity-100" : "flex opacity-0 pointer-events-none"
       )}
     >
@@ -83,9 +95,17 @@ export function Preloader() {
         ))}
       </div>
 
-      <svg id="preloader-svg" viewBox="0 0 440 440" className={clsx("w-[440px] h-[440px] -rotate-90 transition-opacity duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]", isLoadingVisible && loadingPercent < 100 ? "opacity-100" : "opacity-0")}>
+      <svg id="preloader-svg" viewBox="0 0 440 440" className={clsx("w-[440px] h-[440px] -rotate-90 transition-opacity duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]", isLoadingVisible ? "opacity-100" : "opacity-0")}>
         <circle className="fill-none stroke-none" cx="220" cy="220" r="200" />
-        <circle ref={ringRef} className="loader-circle glow-triple transition-[stroke-dashoffset] duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]" cx="220" cy="220" r="200" />
+        <circle 
+          ref={ringRef} 
+          className="loader-circle glow-triple transition-[stroke-dashoffset] duration-300 ease-[cubic-bezier(0.87,0,0.13,1)]" 
+          cx="220" 
+          cy="220" 
+          r="200" 
+          strokeDasharray="1256.637"
+          strokeDashoffset="1256.637"
+        />
       </svg>
     </div>
   );

@@ -72,7 +72,7 @@ export function Preloader() {
         isLoadingVisible ? "flex opacity-100" : "flex opacity-0 pointer-events-none"
       )}
     >
-      <div id="preloader-bg-counter" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center text-[8rem] font-bold text-[var(--color2)] glow-triple z-10 opacity-40 pointer-events-none h-[1em] leading-[1em]">
+      <div id="preloader-bg-counter" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center text-[8rem] font-bold text-[var(--color2)] glow-triple z-10 opacity-70 pointer-events-none h-[1em] leading-[1em]">
         <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 ? 0 : 1 }}>
           <ul className="ticker-strip" style={{ transform: `translateY(-${h}em)` }}><li></li><li>1</li></ul>
         </div>

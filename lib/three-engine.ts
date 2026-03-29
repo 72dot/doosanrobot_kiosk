@@ -560,6 +560,7 @@ class ThreeEngine {
         this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetScale, eased);
         const flashFactor = Math.pow(eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
         this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; }); } });
+        this.menuGroup.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; }); } });
       },
       onComplete: () => {
         this.transitionData.isActive = false;
@@ -588,6 +589,7 @@ class ThreeEngine {
         this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetWorldPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
         const flashFactor = Math.pow(1.0 - eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
         this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
+        this.menuGroup.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
       },
       onComplete: () => { this.transitionData.isActive = false; this.menuGroup.attach(this.transitionData.mesh); this.transitionData.mesh.position.copy(this.transitionData.targetLocalPos); this.transitionData.mesh.rotation.copy(this.transitionData.targetLocalRot); this.transitionData.mesh.scale.copy(this.transitionData.targetLocalScale); this.transitionData.meshId = null; }
     });

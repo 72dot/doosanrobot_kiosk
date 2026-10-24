@@ -139,11 +139,23 @@ class ThreeEngine {
 
   async loadCatalogData(onProgress: (p: number) => void) {
     try {
-      const response = await fetch(VIEWER_CONFIG.modelPath + 'HD_catalog.yaml');
-      if (!response.ok) throw new Error("HD_catalog.yaml 파일을 찾을 수 없습니다.");
-      const yamlText = await response.text();
-      const parser = jsyaml.load || (jsyaml as any).default?.load;
-      const rawData = parser(yamlText) as any;
+      let rawData: any = null;
+      try {
+        const jsonRes = await fetch(VIEWER_CONFIG.modelPath + 'HD_catalog.json');
+        if (jsonRes.ok) {
+          rawData = await jsonRes.json();
+        }
+      } catch (e) {
+        console.warn("[DEBUG] JSON 카탈로그 로드 시도 실패, YAML로 시도:", e);
+      }
+
+      if (!rawData) {
+        const response = await fetch(VIEWER_CONFIG.modelPath + 'HD_catalog.yaml');
+        if (!response.ok) throw new Error("HD_catalog.yaml/json 파일을 찾을 수 없습니다.");
+        const yamlText = await response.text();
+        const parser = jsyaml.load || (jsyaml as any).default?.load;
+        rawData = parser(yamlText) as any;
+      }
       let robotList = [];
       if (Array.isArray(rawData)) { robotList = rawData; }
       else if (rawData.robots) {
@@ -258,8 +270,24 @@ class ThreeEngine {
   async loadJointConfig() {
     if (!VIEWER_CONFIG.configFile) return;
     try {
-      const response = await fetch(VIEWER_CONFIG.modelPath + VIEWER_CONFIG.configFile); if (!response.ok) throw new Error("Config not found");
-      const yamlText = await response.text(); const rawData = jsyaml.load(yamlText) as any; let finalJointConfig = [];
+      let rawData: any = null;
+      const baseName = VIEWER_CONFIG.configFile.replace(/\.(yaml|json)$/, '');
+      try {
+        const jsonRes = await fetch(VIEWER_CONFIG.modelPath + baseName + '.json');
+        if (jsonRes.ok) {
+          rawData = await jsonRes.json();
+        }
+      } catch (e) {
+        // fallback to yaml
+      }
+
+      if (!rawData) {
+        const response = await fetch(VIEWER_CONFIG.modelPath + VIEWER_CONFIG.configFile);
+        if (!response.ok) throw new Error("Config not found");
+        const yamlText = await response.text();
+        rawData = jsyaml.load(yamlText) as any;
+      }
+      let finalJointConfig = [];
       if (rawData.selection) { if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(rawData.selection.tint_color).getHex(); if (rawData.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(rawData.selection.tint_alpha); }
       if (rawData && (rawData.variables || rawData.visuals)) finalJointConfig = this.resolveConfigVariables(rawData); else if (Array.isArray(rawData)) finalJointConfig = rawData; else if (rawData && rawData.joints) finalJointConfig = rawData.joints;
       if (finalJointConfig && finalJointConfig.length > 0) {

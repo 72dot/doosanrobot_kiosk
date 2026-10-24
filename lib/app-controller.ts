@@ -209,7 +209,7 @@ export class AppController {
             threeEngine.transitionData.mesh = null;
         }
         threeEngine.clearViewerMemory();
-        VIEWER_CONFIG.modelFile = modelId + '.gltf'; VIEWER_CONFIG.configFile = modelId + '.yaml'; VIEWER_CONFIG.title = modelName;
+        VIEWER_CONFIG.modelFile = modelId + '.gltf'; VIEWER_CONFIG.configFile = modelId + '.json'; VIEWER_CONFIG.title = modelName;
         state.setLoadingPercent(0);
         await this.runLoadingStep("3D Model", 100, (cb) => threeEngine.loadModelAssets(cb, VIEWER_CONFIG.modelFile));
         state.setAppState('VIEWER'); state.setTargetZoomPercent(100); threeEngine.currentZoomPercent = 100; state.setTargetPosition(0, 0); state.setTargetRotation(0, 0); this.applyUIState();

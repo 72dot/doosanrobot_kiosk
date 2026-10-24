@@ -1,0 +1,134 @@
+{
+  "visuals": {
+    "debug": false,
+    "name": "HDR20-17",
+    "base_plate": {
+      "enabled": true,
+      "target": "base_joint",
+      "radius": 1.5,
+      "color_inner": [
+        0,
+        0,
+        0,
+        0.4
+      ],
+      "color_outer": [
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "joint_rings": {
+      "enabled": true,
+      "color": "#00ff24",
+      "radius": 0.2,
+      "tube": 0.01,
+      "opacity": 0.5
+    },
+    "mediapipe": {
+      "connectors": {
+        "color": "#00ad1d",
+        "lineWidth": 4
+      },
+      "landmarks": {
+        "color": "#008233",
+        "lineWidth": 2,
+        "radius": 6
+      }
+    }
+  },
+  "selection": {
+    "tint_color": "#00ad1d",
+    "tint_alpha": 0.3
+  },
+  "variables": {
+    "u_min": -90,
+    "u_max": 100,
+    "f_min": -200,
+    "f_max": 60,
+    "h_lim": 90
+  },
+  "joints": [
+    {
+      "id": "lower",
+      "axis": "y",
+      "limits": null
+    },
+    {
+      "id": "upper",
+      "axis": "x",
+      "limits": [
+        "$u_min",
+        "$u_max"
+      ],
+      "constraint": {
+        "target": "arm_frame",
+        "minRef": {
+          "src": [
+            0,
+            "$f_min"
+          ],
+          "dst": [
+            "$u_min",
+            "$u_min + 30"
+          ]
+        },
+        "maxRef": {
+          "src": [
+            0,
+            "$f_max"
+          ],
+          "dst": [
+            "$u_max",
+            "$u_max - 50"
+          ]
+        }
+      }
+    },
+    {
+      "id": "arm_frame",
+      "axis": "x",
+      "limits": [
+        "$f_min",
+        "$f_max"
+      ],
+      "constraint": {
+        "target": "upper",
+        "minRef": {
+          "src": [
+            0,
+            "$u_min"
+          ],
+          "dst": [
+            "$f_min",
+            "$f_min + 30"
+          ]
+        },
+        "maxRef": {
+          "src": [
+            0,
+            "$u_max"
+          ],
+          "dst": [
+            "$f_max",
+            "$f_max - 40"
+          ]
+        }
+      }
+    },
+    {
+      "id": "arm_pipe",
+      "axis": "z",
+      "limits": null
+    },
+    {
+      "id": "hand",
+      "axis": "x",
+      "limits": [
+        "-$h_lim",
+        "$h_lim"
+      ]
+    }
+  ]
+}

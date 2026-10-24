@@ -1,0 +1,93 @@
+# ==========================================
+# 1. Visual Configuration (시각 효과 제어) name: 생략하면, 파일명 출력
+# ==========================================
+visuals:
+  debug: false
+  
+  base_plate:
+    enabled: true
+    target: IR-R10
+    radius: 1.0
+    color_inner: [0, 0, 0, 0.4]
+    color_outer: [0, 0, 0, 0.0]
+
+  joint_rings:
+    enabled: true
+    color: "#00f6ff"
+    radius: 0.2
+    tube: 0.006
+    opacity: 0.5
+
+  # [NEW] MediaPipe 랜드마크 스타일 설정
+  mediapipe:
+    connectors:
+      color: "#007aff"
+      lineWidth: 4
+    landmarks:
+      color: "#0066d5"
+      lineWidth: 2
+      radius: 6
+
+# ==========================================
+# 2. Selection Configuration (선택 기능 설정)
+# ==========================================
+selection:
+  tint_color: "#0066d5"
+  tint_alpha: 0.3
+
+# ==========================================
+# 3. Variables (변수 정의)
+# ==========================================
+variables:
+  u_min: -90   # Upper Min
+  u_max: 100   # Upper Max
+  f_min: -200  # Frame Min
+  f_max: 60    # Frame Max
+  h_lim: 90    # Hand Limit (symmetric)
+
+# ==========================================
+# 4. Joint Configuration (여기서 ID를 파싱해 오브젝트 선택)
+# ==========================================
+joints:
+  - id: lower
+    axis: y
+    limits: null
+    label: LOWER
+
+  - id: upper
+    axis: x
+    # 변수 사용 ($u_min, $u_max)
+    limits: ["$u_min", "$u_max"]
+    label: UPPER
+    constraint:
+      target: arm_frame
+      # 변수 및 수식 사용 (예: $u_min + 30)
+      minRef:
+        src: [0, "$f_min"]
+        dst: ["$u_min", "$u_min + 30"] 
+      maxRef:
+        src: [0, "$f_max"]
+        dst: ["$u_max", "$u_max - 50"]
+
+  - id: arm_frame
+    axis: x
+    limits: ["$f_min", "$f_max"]
+    label: ARM FRAME
+    constraint:
+      target: upper
+      minRef:
+        src: [0, "$u_min"]
+        dst: ["$f_min", "$f_min + 30"]
+      maxRef:
+        src: [0, "$u_max"]
+        dst: ["$f_max", "$f_max - 40"]
+
+  - id: arm_pipe
+    axis: z
+    limits: null
+    label: ARM PIPE
+
+  - id: hand
+    axis: x
+    limits: ["-$h_lim", "$h_lim"]
+    label: HAND

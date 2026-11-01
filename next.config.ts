@@ -14,6 +14,14 @@ const nextConfig: NextConfig = {
       },
     ];
   },
+  async rewrites() {
+    return [
+      {
+        source: '/viewer/:path*',
+        destination: 'https://72dot.com/viewer/:path*',
+      },
+    ];
+  },
   output: "standalone",
 };
 

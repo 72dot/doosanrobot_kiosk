@@ -291,7 +291,7 @@ export class AppController {
             const nowSec = startTimeMs / 1000.0;
 
             if (this.results && this.results.landmarks && this.results.landmarks.length > 0) {
-                handEngine.updateHands(this.results.landmarks, this.results.worldLandmarks || null, this.results.handedness || []);
+                handEngine.updateHands(this.results.landmarks, this.results.worldLandmarks || null, this.results.handedness || [], nowSec);
                 for (let i = 0; i < this.results.landmarks.length; i++) {
                     let rawLandmarks = this.results.landmarks[i]; let handedness = "Unknown";
                     if (this.results.handedness && this.results.handedness[i] && this.results.handedness[i].length > 0) {

@@ -17,13 +17,14 @@ export const VIEWER_CONFIG = {
     },
     menu_glow: { color: "#00a141", intensity: 10.0 },
     holo_hand: {
-      coreColor: "#003355",
-      rimColor: "#00ffff",
+      coreColor: "#37c400",
+      rimColor: "#7bff47",
       fresnelPower: 0.8,
       coreAlpha: 0.0,
       rimAlpha: 1.0,
       contactTightness: 0.75,
-      pinchSnapRadiusRatio: 0.20
+      pinchSnapRadiusRatio: 0.20,
+      perspective: false
     }
   }
 };

@@ -2,7 +2,81 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VIEWER_CONFIG } from './config';
 
-interface HandJointData {
+// 1. [떨림 제거 핵심] 1€ Filter (One-Euro Filter)
+export class OneEuroFilter1D {
+  public minCutoff: number;
+  public beta: number;
+  public dCutoff: number;
+  public xPrev: number | null = null;
+  public dxPrev = 0;
+  public tPrev: number | null = null;
+
+  constructor(minCutoff = 1.0, beta = 28.0, dCutoff = 1.0) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+  }
+
+  reset() {
+    this.xPrev = null;
+    this.dxPrev = 0;
+    this.tPrev = null;
+  }
+
+  alpha(cutoff: number, dt: number) {
+    const tau = 1.0 / (2.0 * Math.PI * cutoff);
+    return 1.0 / (1.0 + tau / dt);
+  }
+
+  filter(x: number, tSec: number) {
+    if (this.tPrev === null || this.xPrev === null) {
+      this.xPrev = x;
+      this.tPrev = tSec;
+      return x;
+    }
+    const dt = Math.max(1e-4, tSec - this.tPrev);
+    this.tPrev = tSec;
+
+    const dx = (x - this.xPrev) / dt;
+    const edx = this.dxPrev + this.alpha(this.dCutoff, dt) * (dx - this.dxPrev);
+    this.dxPrev = edx;
+
+    const cutoff = this.minCutoff + this.beta * Math.abs(edx);
+    const a = this.alpha(cutoff, dt);
+    const xHat = this.xPrev + a * (x - this.xPrev);
+    this.xPrev = xHat;
+    return xHat;
+  }
+}
+
+export class OneEuroFilter3D {
+  public fx: OneEuroFilter1D;
+  public fy: OneEuroFilter1D;
+  public fz: OneEuroFilter1D;
+
+  constructor(minCutoff = 1.0, beta = 28.0, dCutoff = 1.0) {
+    // Z축(깊이)은 단안 웹캠 특성상 노이즈가 더 크므로 minCutoff를 더 낮게 설정해 흔들림 억제
+    this.fx = new OneEuroFilter1D(minCutoff, beta, dCutoff);
+    this.fy = new OneEuroFilter1D(minCutoff, beta, dCutoff);
+    this.fz = new OneEuroFilter1D(minCutoff * 0.65, beta * 0.75, dCutoff);
+  }
+
+  reset() {
+    this.fx.reset();
+    this.fy.reset();
+    this.fz.reset();
+  }
+
+  filterTo(inVec: THREE.Vector3, tSec: number, outVec: THREE.Vector3) {
+    outVec.set(
+      this.fx.filter(inVec.x, tSec),
+      this.fy.filter(inVec.y, tSec),
+      this.fz.filter(inVec.z, tSec)
+    );
+  }
+}
+
+export interface HandJointData {
   root: THREE.Object3D | null;
   bones: Record<string, THREE.Bone>;
   bindPos: Record<string, THREE.Vector3>;
@@ -13,6 +87,10 @@ interface HandJointData {
   metaRatios: Record<string, number>;
   chiralSign: number;
   pts: THREE.Vector3[];
+  euroFilters: OneEuroFilter3D[];
+  scaleFilter: OneEuroFilter1D;
+  bonesInitialized: boolean;
+  ptsInitialized: boolean;
   loaded: boolean;
   materials: THREE.ShaderMaterial[];
 }
@@ -79,14 +157,268 @@ const FINGER_SPECS = [
   { name: 'pinky',  kor: '소지', prefix: 'pinky-finger',  knuckle: 17, pip: 18, dip: 19, tip: 20, opposeWeight: 0.42 }
 ];
 
+// 2. 폴리곤 UV 경계선 각짐 제거 (Normal Welding) + 손목 그라데이션 어트리뷰트(aWristFade) 생성
+function prepareSmoothGeometryAndWristFade(geometry: THREE.BufferGeometry, bp: Record<string, THREE.Vector3>) {
+  geometry.computeVertexNormals();
+  const posAttr = geometry.attributes.position;
+  const normAttr = geometry.attributes.normal;
+  if (!posAttr || !normAttr) return;
+
+  const spatialMap = new Map<string, THREE.Vector3>();
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const key = `${Math.round(posAttr.getX(i) * 1e4)}_${Math.round(posAttr.getY(i) * 1e4)}_${Math.round(posAttr.getZ(i) * 1e4)}`;
+    let sumNorm = spatialMap.get(key);
+    if (!sumNorm) {
+      sumNorm = new THREE.Vector3();
+      spatialMap.set(key, sumNorm);
+    }
+    sumNorm.x += normAttr.getX(i);
+    sumNorm.y += normAttr.getY(i);
+    sumNorm.z += normAttr.getZ(i);
+  }
+
+  for (const sumNorm of spatialMap.values()) {
+    sumNorm.normalize();
+  }
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const key = `${Math.round(posAttr.getX(i) * 1e4)}_${Math.round(posAttr.getY(i) * 1e4)}_${Math.round(posAttr.getZ(i) * 1e4)}`;
+    const smoothN = spatialMap.get(key);
+    if (smoothN) {
+      normAttr.setXYZ(i, smoothN.x, smoothN.y, smoothN.z);
+    }
+  }
+  normAttr.needsUpdate = true;
+
+  // [손목 그라데이션 알파 계산]
+  const wristPos = bp['wrist'] || new THREE.Vector3();
+  const knucklePos = bp['middle-finger-phalanx-proximal'] || new THREE.Vector3(0, 0, -0.08);
+  const palmAxis = new THREE.Vector3().subVectors(knucklePos, wristPos);
+  const palmLen = Math.max(0.04, palmAxis.length());
+  palmAxis.normalize();
+
+  const projections = new Float32Array(posAttr.count);
+  let sMin = Infinity;
+  const tmpV = new THREE.Vector3();
+
+  for (let i = 0; i < posAttr.count; i++) {
+    tmpV.fromBufferAttribute(posAttr, i).sub(wristPos);
+    const s = tmpV.dot(palmAxis);
+    projections[i] = s;
+    if (s < sMin) sMin = s;
+  }
+
+  // sMin(손목 끝 절단면: opacity 0%) -> fadeEnd(손바닥 아랫부분 끝: opacity 100%)
+  const fadeStart = sMin + palmLen * 0.02;
+  const fadeEnd = sMin + palmLen * 0.58;
+  const fadeSpan = Math.max(1e-5, fadeEnd - fadeStart);
+
+  const wristFadeArray = new Float32Array(posAttr.count);
+  for (let i = 0; i < posAttr.count; i++) {
+    const t = THREE.MathUtils.clamp((projections[i] - fadeStart) / fadeSpan, 0.0, 1.0);
+    // 부드러운 S-Curve(Smoothstep) 그라데이션 적용
+    wristFadeArray[i] = t * t * (3.0 - 2.0 * t);
+  }
+
+  geometry.setAttribute('aWristFade', new THREE.BufferAttribute(wristFadeArray, 1));
+}
+
+// 3. 깊이 패스(Pass 1) & 프레넬 홀로그램 패스(Pass 2) 셰이더 생성
+function createDepthPrepassMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    vertexShader: `
+      attribute float aWristFade;
+      varying float vWristFade;
+      #include <common>
+      #include <skinning_pars_vertex>
+      void main() {
+        vWristFade = aWristFade;
+        #include <skinbase_vertex>
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying float vWristFade;
+      void main() {
+        // 완전히 투명해진 손목 끝부분이 뒤쪽 손가락을 가리지 않도록 깊이 기록 제외
+        if (vWristFade < 0.05) discard;
+        gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+      }
+    `,
+    colorWrite: false,
+    depthWrite: true,
+    polygonOffset: true,
+    polygonOffsetFactor: 1,
+    polygonOffsetUnits: 1
+  });
+}
+
+function createFresnelSkinMaterial(config: any): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uCoreColor: { value: new THREE.Color(config.coreColor || '#37c400') },
+      uRimColor: { value: new THREE.Color(config.rimColor || '#7bff47') },
+      uFresnelPower: { value: config.fresnelPower ?? 0.8 },
+      uCoreAlpha: { value: config.coreAlpha ?? 0.0 },
+      uRimAlpha: { value: config.rimAlpha ?? 1.0 }
+    },
+    vertexShader: `
+      attribute float aWristFade;
+      varying float vWristFade;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+      #include <common>
+      #include <skinning_pars_vertex>
+      void main() {
+        vWristFade = aWristFade;
+        #include <skinbase_vertex>
+        #include <beginnormal_vertex>
+        #include <skinnormal_vertex>
+        #include <defaultnormal_vertex>
+        vNormal = normalize(transformedNormal);
+
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
+        vViewDir = normalize(-mvPosition.xyz);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uCoreColor;
+      uniform vec3 uRimColor;
+      uniform float uFresnelPower;
+      uniform float uCoreAlpha;
+      uniform float uRimAlpha;
+      varying float vWristFade;
+      varying vec3 vNormal;
+      varying vec3 vViewDir;
+
+      void main() {
+        if (vWristFade <= 0.001) discard;
+
+        vec3 N = normalize(vNormal);
+        vec3 V = normalize(vViewDir);
+
+        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float fresnel = pow(1.0 - ndotv, uFresnelPower);
+        float rimFactor = smoothstep(0.0, 1.0, fresnel);
+
+        vec3 finalColor = mix(uCoreColor, uRimColor * 1.25, rimFactor);
+        // 손바닥 끝(100%) -> 손목 끝(0%) 그라데이션 투명도(vWristFade) 곱연산
+        float finalAlpha = mix(uCoreAlpha, uRimAlpha, rimFactor) * vWristFade;
+
+        gl_FragColor = vec4(finalColor, finalAlpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    depthFunc: THREE.LessEqualDepth,
+    side: THREE.FrontSide
+  });
+}
+
+// 4. 두 3D 선분(캡슐 중심축) 간의 최단 거리 점 계산
+function closestPointsBetweenSegments(
+  p1: THREE.Vector3, q1: THREE.Vector3,
+  p2: THREE.Vector3, q2: THREE.Vector3,
+  outPt1: THREE.Vector3, outPt2: THREE.Vector3
+) {
+  const d1 = new THREE.Vector3().subVectors(q1, p1);
+  const d2 = new THREE.Vector3().subVectors(q2, p2);
+  const r = new THREE.Vector3().subVectors(p1, p2);
+  const a = d1.dot(d1);
+  const e = d2.dot(d2);
+  const f = d2.dot(r);
+
+  let s = 0, t = 0;
+  if (a <= 1e-8 && e <= 1e-8) {
+    outPt1.copy(p1);
+    outPt2.copy(p2);
+    return { s: 0, t: 0, dist: outPt1.distanceTo(outPt2) };
+  }
+  if (a <= 1e-8) {
+    s = 0;
+    t = THREE.MathUtils.clamp(f / e, 0, 1);
+  } else {
+    const c = d1.dot(r);
+    if (e <= 1e-8) {
+      t = 0;
+      s = THREE.MathUtils.clamp(-c / a, 0, 1);
+    } else {
+      const b = d1.dot(d2);
+      const denom = a * e - b * b;
+      if (denom !== 0) {
+        s = THREE.MathUtils.clamp((b * f - c * e) / denom, 0, 1);
+      } else {
+        s = 0;
+      }
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = THREE.MathUtils.clamp(-c / a, 0, 1);
+      } else if (t > 1) {
+        t = 1;
+        s = THREE.MathUtils.clamp((b - c) / a, 0, 1);
+      }
+    }
+  }
+  outPt1.copy(p1).addScaledVector(d1, s);
+  outPt2.copy(p2).addScaledVector(d2, t);
+  return { s, t, dist: outPt1.distanceTo(outPt2) };
+}
+
+// 5. 3-Joint 손가락 체인 FABRIK 역운동학 솔버
+function solveChainFABRIK(
+  jointKeys: string[],
+  segLens: number[],
+  targetEndPos: THREE.Vector3,
+  posMap: Record<string, THREE.Vector3>,
+  blendWeight: number
+) {
+  const n = jointKeys.length;
+  const p = jointKeys.map((k) => posMap[k].clone());
+  const rootPos = p[0].clone();
+  const goal = new THREE.Vector3().lerpVectors(p[n - 1], targetEndPos, blendWeight);
+
+  const dir = new THREE.Vector3();
+  for (let iter = 0; iter < 3; iter++) {
+    p[n - 1].copy(goal);
+    for (let i = n - 2; i >= 0; i--) {
+      dir.subVectors(p[i], p[i + 1]);
+      if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
+      else dir.normalize();
+      p[i].copy(p[i + 1]).addScaledVector(dir, segLens[i]);
+    }
+    p[0].copy(rootPos);
+    for (let i = 0; i < n - 1; i++) {
+      dir.subVectors(p[i + 1], p[i]);
+      if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
+      else dir.normalize();
+      p[i + 1].copy(p[i]).addScaledVector(dir, segLens[i]);
+    }
+  }
+
+  for (let i = 1; i < n; i++) {
+    posMap[jointKeys[i]].copy(p[i]);
+  }
+}
+
 export class HandEngine {
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   private gltfLoader = new GLTFLoader();
 
+  // 시점 상태 (true: 거울 모드, false: Y축 180도 회전된 1인칭 시점)
+  public isMirror = true;
+
   public glbHands: Record<'Left' | 'Right', HandJointData> = {
-    Left: { root: null, bones: {}, bindPos: {}, bindQuat: {}, bindFrameQuat: {}, bindSegLen: {}, bindPalmLen: 0.085, metaRatios: {}, chiralSign: -1, pts: Array.from({ length: 21 }, () => new THREE.Vector3()), loaded: false, materials: [] },
-    Right: { root: null, bones: {}, bindPos: {}, bindQuat: {}, bindFrameQuat: {}, bindSegLen: {}, bindPalmLen: 0.085, metaRatios: {}, chiralSign: 1, pts: Array.from({ length: 21 }, () => new THREE.Vector3()), loaded: false, materials: [] }
+    Left: this.createHandState(1),
+    Right: this.createHandState(-1)
   };
 
   private _rawPts = Array.from({ length: 21 }, () => new THREE.Vector3());
@@ -105,23 +437,93 @@ export class HandEngine {
   private invParentMat = new THREE.Matrix4();
   private localMat = new THREE.Matrix4();
   private scaleVec = new THREE.Vector3();
+  private _decompPos = new THREE.Vector3();
+  private _decompQuat = new THREE.Quaternion();
+  private _decompScale = new THREE.Vector3();
 
   public isLoaded = false;
   private loadedCount = 0;
+  private keydownBound = false;
+
+  private createHandState(chiralSign: number): HandJointData {
+    return {
+      root: null,
+      bones: {},
+      bindPos: {},
+      bindQuat: {},
+      bindFrameQuat: {},
+      bindSegLen: {},
+      bindPalmLen: 0.085,
+      metaRatios: {},
+      chiralSign,
+      pts: Array.from({ length: 21 }, () => new THREE.Vector3()),
+      euroFilters: Array.from({ length: 21 }, () => new OneEuroFilter3D(0.95, 26.0, 1.0)),
+      scaleFilter: new OneEuroFilter1D(0.45, 4.0, 1.0),
+      bonesInitialized: false,
+      ptsInitialized: false,
+      loaded: false,
+      materials: []
+    };
+  }
 
   init(scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
     this.scene = scene;
     this.camera = camera;
+
+    // 시점 설정 반영 (perspective: true/on -> isMirror = false)
+    const style = VIEWER_CONFIG.visuals?.holo_hand || {};
+    const pVal: any = style.perspective;
+    if (pVal === true || pVal === 'on' || pVal === 'true') {
+      this.isMirror = false;
+    } else {
+      this.isMirror = true;
+    }
+
+    if (!this.keydownBound && typeof window !== 'undefined') {
+      window.addEventListener('keydown', this.handleKeyDown);
+      this.keydownBound = true;
+    }
+
     this.loadAssets();
+  }
+
+  private handleKeyDown = (e: KeyboardEvent) => {
+    if (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'ㅔ' || e.key === 'ㅖ') {
+      this.togglePerspective();
+    }
+  };
+
+  public togglePerspective() {
+    this.isMirror = !this.isMirror;
+    this.resetFilterState();
+    console.log(`[HandEngine] 시점 모드 전환: ${this.isMirror ? '거울 모드 (Mirror)' : '1인칭 시점 (Perspective)'}`);
+  }
+
+  public setPerspective(enabled: boolean) {
+    this.isMirror = !enabled;
+    this.resetFilterState();
+  }
+
+  private resetFilterState() {
+    (['Left', 'Right'] as const).forEach(side => {
+      this.glbHands[side].ptsInitialized = false;
+      this.glbHands[side].bonesInitialized = false;
+    });
   }
 
   updateHoloStyle(config?: any) {
     const style = config || VIEWER_CONFIG.visuals?.holo_hand || {};
-    const coreColor = new THREE.Color(style.coreColor || '#003355');
-    const rimColor = new THREE.Color(style.rimColor || '#00ffff');
+    const coreColor = new THREE.Color(style.coreColor || '#37c400');
+    const rimColor = new THREE.Color(style.rimColor || '#7bff47');
     const fresnelPower = style.fresnelPower ?? 0.8;
     const coreAlpha = style.coreAlpha ?? 0.0;
     const rimAlpha = style.rimAlpha ?? 1.0;
+
+    if (style.perspective !== undefined) {
+      const pVal: any = style.perspective;
+      this.isMirror = !(pVal === true || pVal === 'on' || pVal === 'true');
+      this.resetFilterState();
+    }
 
     (['Left', 'Right'] as const).forEach(side => {
       this.glbHands[side].materials.forEach(mat => {
@@ -136,98 +538,11 @@ export class HandEngine {
     });
   }
 
-  private smoothSeamNormals(geometry: THREE.BufferGeometry) {
-    geometry.computeVertexNormals();
-    const posAttr = geometry.attributes.position;
-    const normAttr = geometry.attributes.normal;
-    if (!posAttr || !normAttr) return;
-
-    const spatialMap = new Map<string, THREE.Vector3>();
-
-    for (let i = 0; i < posAttr.count; i++) {
-      const key = `${Math.round(posAttr.getX(i) * 1e4)}_${Math.round(posAttr.getY(i) * 1e4)}_${Math.round(posAttr.getZ(i) * 1e4)}`;
-      let sumNorm = spatialMap.get(key);
-      if (!sumNorm) {
-        sumNorm = new THREE.Vector3();
-        spatialMap.set(key, sumNorm);
-      }
-      sumNorm.x += normAttr.getX(i);
-      sumNorm.y += normAttr.getY(i);
-      sumNorm.z += normAttr.getZ(i);
-    }
-
-    for (const sumNorm of spatialMap.values()) {
-      sumNorm.normalize();
-    }
-
-    for (let i = 0; i < posAttr.count; i++) {
-      const key = `${Math.round(posAttr.getX(i) * 1e4)}_${Math.round(posAttr.getY(i) * 1e4)}_${Math.round(posAttr.getZ(i) * 1e4)}`;
-      const smoothN = spatialMap.get(key);
-      if (smoothN) {
-        normAttr.setXYZ(i, smoothN.x, smoothN.y, smoothN.z);
-      }
-    }
-    normAttr.needsUpdate = true;
-  }
-
-  private createFresnelSkinMaterial(): THREE.ShaderMaterial {
-    const style = VIEWER_CONFIG.visuals?.holo_hand || {};
-    return new THREE.ShaderMaterial({
-      uniforms: {
-        uCoreColor: { value: new THREE.Color(style.coreColor || '#003355') },
-        uRimColor: { value: new THREE.Color(style.rimColor || '#00ffff') },
-        uFresnelPower: { value: style.fresnelPower ?? 0.8 },
-        uCoreAlpha: { value: style.coreAlpha ?? 0.0 },
-        uRimAlpha: { value: style.rimAlpha ?? 1.0 }
-      },
-      vertexShader: `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        #include <common>
-        #include <skinning_pars_vertex>
-        void main() {
-          #include <skinbase_vertex>
-          #include <beginnormal_vertex>
-          #include <skinnormal_vertex>
-          #include <defaultnormal_vertex>
-          vNormal = normalize(transformedNormal);
-
-          #include <begin_vertex>
-          #include <skinning_vertex>
-          vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
-          vViewDir = normalize(-mvPosition.xyz);
-          gl_Position = projectionMatrix * mvPosition;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uCoreColor;
-        uniform vec3 uRimColor;
-        uniform float uFresnelPower;
-        uniform float uCoreAlpha;
-        uniform float uRimAlpha;
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-
-        void main() {
-          vec3 N = normalize(vNormal);
-          vec3 V = normalize(vViewDir);
-
-          float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
-          float fresnel = pow(1.0 - ndotv, uFresnelPower);
-          float rimFactor = smoothstep(0.0, 1.0, fresnel);
-
-          vec3 finalColor = mix(uCoreColor, uRimColor * 1.25, rimFactor);
-          float finalAlpha = mix(uCoreAlpha, uRimAlpha, rimFactor);
-
-          gl_FragColor = vec4(finalColor, finalAlpha);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      depthTest: true,
-      depthFunc: THREE.LessEqualDepth,
-      side: THREE.FrontSide
-    });
+  loadAssets() {
+    this.loadedCount = 0;
+    // WebXR Hand 규격: Left: hand_left.glb, Right: hand_right.glb
+    this.loadGlbHand('Left', 'hand_left.glb');
+    this.loadGlbHand('Right', 'hand_right.glb');
   }
 
   private loadGlbHand(side: 'Left' | 'Right', filename: string) {
@@ -237,15 +552,10 @@ export class HandEngine {
       (gltf) => {
         const model = gltf.scene;
         const handData = this.glbHands[side];
+        const style = VIEWER_CONFIG.visuals?.holo_hand || {};
 
-        const depthMat = new THREE.MeshBasicMaterial({
-          colorWrite: false,
-          depthWrite: true,
-          polygonOffset: true,
-          polygonOffsetFactor: 1,
-          polygonOffsetUnits: 1
-        });
-        const fresnelMat = this.createFresnelSkinMaterial();
+        const depthMat = createDepthPrepassMaterial();
+        const fresnelMat = createFresnelSkinMaterial(style);
         handData.materials.push(fresnelMat);
 
         let skinnedMesh: THREE.SkinnedMesh | null = null;
@@ -253,23 +563,15 @@ export class HandEngine {
           child.frustumCulled = false;
           if (child.isSkinnedMesh) {
             skinnedMesh = child;
-            this.smoothSeamNormals(child.geometry);
-
-            const count = child.geometry.index
-              ? child.geometry.index.count
-              : child.geometry.attributes.position.count;
-            child.geometry.clearGroups();
-            child.geometry.addGroup(0, count, 0);
-            child.geometry.addGroup(0, count, 1);
-            child.material = [depthMat, fresnelMat];
           }
           if (child.isBone) {
             handData.bones[child.name] = child;
           }
         });
 
-        if (skinnedMesh && (skinnedMesh as THREE.SkinnedMesh).skeleton) {
-          const skel = (skinnedMesh as THREE.SkinnedMesh).skeleton;
+        const sMesh = skinnedMesh as THREE.SkinnedMesh | null;
+        if (sMesh && sMesh.skeleton) {
+          const skel = sMesh.skeleton;
           skel.bones.forEach((bone, idx) => {
             const bindMat = new THREE.Matrix4().copy(skel.boneInverses[idx]).invert();
             const p = new THREE.Vector3();
@@ -281,6 +583,18 @@ export class HandEngine {
           });
 
           const bp = handData.bindPos;
+
+          // 정점 법선 스무딩 및 손목 그라데이션 어트리뷰트(aWristFade) 주입
+          prepareSmoothGeometryAndWristFade(sMesh.geometry, bp);
+
+          const count = sMesh.geometry.index
+            ? sMesh.geometry.index.count
+            : sMesh.geometry.attributes.position.count;
+          sMesh.geometry.clearGroups();
+          sMesh.geometry.addGroup(0, count, 0);
+          sMesh.geometry.addGroup(0, count, 1);
+          sMesh.material = [depthMat, fresnelMat];
+
           if (bp['wrist'] && bp['middle-finger-phalanx-proximal']) {
             handData.bindPalmLen = bp['wrist'].distanceTo(bp['middle-finger-phalanx-proximal']);
           }
@@ -343,6 +657,7 @@ export class HandEngine {
         this.loadedCount++;
         if (this.loadedCount >= 2) {
           this.isLoaded = true;
+          console.log('[HandEngine] 3D 홀로그램 핸드 (Holo Green) 로드 완료');
         }
       },
       undefined,
@@ -352,14 +667,9 @@ export class HandEngine {
     );
   }
 
-  loadAssets() {
-    this.loadedCount = 0;
-    this.loadGlbHand('Left', 'hand_right.glb'); // 실제 오른손 (화면 우측 슬롯)에 오른손 모델 매핑
-    this.loadGlbHand('Right', 'hand_left.glb');  // 실제 왼손 (화면 좌측 슬롯)에 왼손 모델 매핑
-  }
-
-  private computeHybridLandmarks(lm: any[], wlm: any[] | null, outPts: THREE.Vector3[], vWidth = 1280, vHeight = 720) {
+  private computeHybridLandmarks(lm: any[], wlm: any[] | null, handObj: HandJointData, nowSec: number, vWidth = 1280, vHeight = 720) {
     if (!this.camera) return;
+    const outPts = handObj.pts;
     const vAspect = vWidth / vHeight;
     const wAspect = window.innerWidth / window.innerHeight;
     const fovRad = (this.camera.fov * Math.PI) / 180;
@@ -385,18 +695,19 @@ export class HandEngine {
       metricScale = Math.max(0.25, calcAxisScale(0, 9), calcAxisScale(5, 17));
     }
 
-    const wristZ = -lm[0].z * scaleX;
+    const zSign = this.isMirror ? -1 : 1;
+    const wristZ = zSign * lm[0].z * scaleX;
 
     for (let i = 0; i < 21; i++) {
       const x = (0.5 - lm[i].x) * scaleX;
       const y = (0.5 - lm[i].y) * scaleY;
       let z: number;
       if (wlm && wlm[i]) {
-        const relMetricZ = -(wlm[i].z - wlm[0].z) * metricScale;
-        const relScreenZ = -(lm[i].z - lm[0].z) * scaleX;
+        const relMetricZ = zSign * (wlm[i].z - wlm[0].z) * metricScale;
+        const relScreenZ = zSign * (lm[i].z - lm[0].z) * scaleX;
         z = wristZ + (relMetricZ * 0.75 + relScreenZ * 0.25);
       } else {
-        z = -lm[i].z * scaleX;
+        z = zSign * lm[i].z * scaleX;
       }
       this._rawPts[i].set(x, y, z);
     }
@@ -416,7 +727,7 @@ export class HandEngine {
       const dXY = Math.hypot(this._rawPts[4].x - this._rawPts[tipIdx].x, this._rawPts[4].y - this._rawPts[tipIdx].y);
       const normXY = dXY / palmRef;
       if (normXY < 0.42) {
-        const w = THREE.MathUtils.smoothstep(normXY, 0.42, 0.12);
+        const w = THREE.MathUtils.smoothstep(0.42, 0.12, normXY);
         const midZ = (this._rawPts[4].z + this._rawPts[tipIdx].z) * 0.5;
         const zDiffFinger = midZ - this._rawPts[tipIdx].z;
 
@@ -438,8 +749,18 @@ export class HandEngine {
       this._rawPts[2].z += zDiffThumb * bestAlignWeight * 0.30;
     }
 
-    for (let i = 0; i < 21; i++) {
-      outPts[i].lerp(this._rawPts[i], 0.68);
+    // 1€ Filter 적용
+    if (!handObj.ptsInitialized) {
+      for (let i = 0; i < 21; i++) {
+        handObj.euroFilters[i].reset();
+        handObj.euroFilters[i].filterTo(this._rawPts[i], nowSec, outPts[i]);
+      }
+      handObj.scaleFilter.reset();
+      handObj.ptsInitialized = true;
+    } else {
+      for (let i = 0; i < 21; i++) {
+        handObj.euroFilters[i].filterTo(this._rawPts[i], nowSec, outPts[i]);
+      }
     }
   }
 
@@ -465,87 +786,13 @@ export class HandEngine {
     outHingeX.copy(prevHingeX).applyQuaternion(this._swingQuat).normalize();
   }
 
-  private closestPointsBetweenSegments(p1: THREE.Vector3, q1: THREE.Vector3, p2: THREE.Vector3, q2: THREE.Vector3, outPt1: THREE.Vector3, outPt2: THREE.Vector3) {
-    const d1 = new THREE.Vector3().subVectors(q1, p1);
-    const d2 = new THREE.Vector3().subVectors(q2, p2);
-    const r = new THREE.Vector3().subVectors(p1, p2);
-    const a = d1.dot(d1);
-    const e = d2.dot(d2);
-    const f = d2.dot(r);
-
-    let s = 0, t = 0;
-    if (a <= 1e-8 && e <= 1e-8) {
-      outPt1.copy(p1);
-      outPt2.copy(p2);
-      return { s: 0, t: 0, dist: outPt1.distanceTo(outPt2) };
-    }
-    if (a <= 1e-8) {
-      s = 0;
-      t = THREE.MathUtils.clamp(f / e, 0, 1);
-    } else {
-      const c = d1.dot(r);
-      if (e <= 1e-8) {
-        t = 0;
-        s = THREE.MathUtils.clamp(-c / a, 0, 1);
-      } else {
-        const b = d1.dot(d2);
-        const denom = a * e - b * b;
-        if (denom !== 0) {
-          s = THREE.MathUtils.clamp((b * f - c * e) / denom, 0, 1);
-        } else {
-          s = 0;
-        }
-        t = (b * s + f) / e;
-        if (t < 0) {
-          t = 0;
-          s = THREE.MathUtils.clamp(-c / a, 0, 1);
-        } else if (t > 1) {
-          t = 1;
-          s = THREE.MathUtils.clamp((b - c) / a, 0, 1);
-        }
-      }
-    }
-    outPt1.copy(p1).addScaledVector(d1, s);
-    outPt2.copy(p2).addScaledVector(d2, t);
-    return { s, t, dist: outPt1.distanceTo(outPt2) };
-  }
-
-  private solveChainFABRIK(jointKeys: string[], segLens: number[], targetEndPos: THREE.Vector3, posMap: Record<string, THREE.Vector3>, blendWeight: number) {
-    const n = jointKeys.length;
-    const p = jointKeys.map((k) => posMap[k].clone());
-    const rootPos = p[0].clone();
-    const goal = new THREE.Vector3().lerpVectors(p[n - 1], targetEndPos, blendWeight);
-
-    const dir = new THREE.Vector3();
-    for (let iter = 0; iter < 3; iter++) {
-      p[n - 1].copy(goal);
-      for (let i = n - 2; i >= 0; i--) {
-        dir.subVectors(p[i], p[i + 1]);
-        if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
-        else dir.normalize();
-        p[i].copy(p[i + 1]).addScaledVector(dir, segLens[i]);
-      }
-      p[0].copy(rootPos);
-      for (let i = 0; i < n - 1; i++) {
-        dir.subVectors(p[i + 1], p[i]);
-        if (dir.lengthSq() < 1e-8) dir.set(0, 1, 0);
-        else dir.normalize();
-        p[i + 1].copy(p[i]).addScaledVector(dir, segLens[i]);
-      }
-    }
-
-    for (let i = 1; i < n; i++) {
-      posMap[jointKeys[i]].copy(p[i]);
-    }
-  }
-
-  private applyBoneTransform(h: HandJointData, boneName: string) {
+  private applyBoneTransform(h: HandJointData, boneName: string, isFirstFrame: boolean) {
     const bone = h.bones[boneName];
     const bindQ = h.bindQuat[boneName];
     const bindFQ = h.bindFrameQuat[boneName];
     const liveFQ = this.liveFrameQuat[boneName];
     const pos = this.liveJointPos[boneName];
-    if (!bone || !bindQ || !bindFQ || !liveFQ || !pos || !bone.parent) return;
+    if (!bone || !bindQ || !bindFQ || !liveFQ || !pos) return;
 
     this.deltaQuat.copy(bindFQ).invert();
     this.deltaQuat.premultiply(liveFQ);
@@ -553,14 +800,27 @@ export class HandEngine {
 
     this.targetWorldMat.compose(pos, this.targetWorldQuat, this.scaleVec);
 
-    bone.parent.updateWorldMatrix(true, false);
-    this.invParentMat.copy(bone.parent.matrixWorld).invert();
-    this.localMat.multiplyMatrices(this.invParentMat, this.targetWorldMat);
-    this.localMat.decompose(bone.position, bone.quaternion, bone.scale);
-    bone.updateMatrixWorld(true);
+    if (bone.parent) {
+      bone.parent.updateWorldMatrix(true, false);
+      this.invParentMat.copy(bone.parent.matrixWorld).invert();
+      this.localMat.multiplyMatrices(this.invParentMat, this.targetWorldMat);
+      this.localMat.decompose(this._decompPos, this._decompQuat, this._decompScale);
+
+      // 본 로컬 변환 구면 선형 보간 (Slerp 0.65)
+      if (isFirstFrame) {
+        bone.position.copy(this._decompPos);
+        bone.quaternion.copy(this._decompQuat);
+        bone.scale.copy(this._decompScale);
+      } else {
+        bone.position.lerp(this._decompPos, 0.65);
+        bone.quaternion.slerp(this._decompQuat, 0.65);
+        bone.scale.lerp(this._decompScale, 0.65);
+      }
+      bone.updateMatrixWorld(true);
+    }
   }
 
-  private updateGlbHand(side: 'Left' | 'Right', pts: THREE.Vector3[]) {
+  private updateGlbHand(side: 'Left' | 'Right', pts: THREE.Vector3[], nowSec: number) {
     const h = this.glbHands[side];
     if (!h.loaded) return;
 
@@ -568,9 +828,13 @@ export class HandEngine {
     const CONTACT_TIGHTNESS = style.contactTightness ?? 0.75;
     const PINCH_SNAP_RADIUS_RATIO = style.pinchSnapRadiusRatio ?? 0.20;
 
+    const isFirstFrame = !h.bonesInitialized;
+
+    // 스케일 계산 및 1€ 필터 스무딩
     const palmLenVert = pts[0].distanceTo(pts[9]);
     const palmLenHoriz = pts[5].distanceTo(pts[17]) * 1.15;
-    const livePalmLen = Math.max(0.05, palmLenVert, palmLenHoriz);
+    const rawPalmLen = Math.max(0.05, Math.hypot(palmLenVert, palmLenHoriz) * 0.72);
+    const livePalmLen = h.scaleFilter.filter(rawPalmLen, nowSec);
     const scaleFactor = livePalmLen / h.bindPalmLen;
     this.scaleVec.set(scaleFactor, scaleFactor, scaleFactor);
 
@@ -610,7 +874,7 @@ export class HandEngine {
       const ratio = h.metaRatios[fPrefix] || 0.28;
 
       const rawTipDist = pts[4].distanceTo(pts[spec.tip]);
-      const pinchProx = THREE.MathUtils.smoothstep(rawTipDist, PINCH_SNAP_RADIUS_RATIO * 1.25 * livePalmLen, 0.10 * livePalmLen);
+      const pinchProx = THREE.MathUtils.smoothstep(PINCH_SNAP_RADIUS_RATIO * 1.25 * livePalmLen, 0.10 * livePalmLen, rawTipDist);
 
       this.liveJointPos[`${fPrefix}-metacarpal`] = new THREE.Vector3().lerpVectors(pts[0], pts[spec.knuckle], ratio);
       const knucklePos = pts[spec.knuckle].clone();
@@ -624,33 +888,45 @@ export class HandEngine {
       prevDir.copy(currDir);
 
       const tipToWristDist = pts[spec.tip].distanceTo(pts[0]);
-      const pipToWristDist = pts[spec.pip].distanceTo(pts[0]);
-      const isFingerCurled = tipToWristDist < pipToWristDist * 1.08;
+      const pipToWristDist = Math.max(1e-4, pts[spec.pip].distanceTo(pts[0]));
+      const segSumLen = Math.max(
+        1e-4,
+        pts[spec.knuckle].distanceTo(pts[spec.pip]) +
+        pts[spec.pip].distanceTo(pts[spec.dip]) +
+        pts[spec.dip].distanceTo(pts[spec.tip])
+      );
+      const chordLen = pts[spec.knuckle].distanceTo(pts[spec.tip]);
 
-      const lmIndices = [0, spec.knuckle, spec.pip, spec.dip, spec.tip];
+      const curlWeight = THREE.MathUtils.smoothstep(1.14, 0.96, tipToWristDist / pipToWristDist);
+      const bendWeight = Math.max(curlWeight, THREE.MathUtils.smoothstep(0.90, 0.78, chordLen / segSumLen));
+
+      const lmIndices = [null, spec.knuckle, spec.pip, spec.dip, spec.tip];
       for (let k = 1; k <= 3; k++) {
         const [boneName, startKey, endKey] = chain[k];
-        currDir.subVectors(pts[lmIndices[k + 1]], pts[lmIndices[k]]).normalize();
+        currDir.subVectors(pts[lmIndices[k + 1] as number], pts[lmIndices[k] as number]).normalize();
         this._inwardOrtho.crossVectors(currHingeX, prevDir).normalize();
 
         if (k >= 2) {
-          const latDamp = pinchProx > 0.1 ? 0.45 : 0.88;
+          const latDamp = THREE.MathUtils.lerp(0.88, 0.45, pinchProx);
           const lateralNoise = currDir.dot(currHingeX);
           currDir.addScaledVector(currHingeX, -latDamp * lateralNoise).normalize();
 
           const inwardComp = currDir.dot(this._inwardOrtho);
-          if (isFingerCurled && inwardComp < 0.15) {
-            currDir.addScaledVector(this._inwardOrtho, -2.0 * inwardComp).normalize();
-          } else if (inwardComp < -0.15) {
-            currDir.addScaledVector(this._inwardOrtho, -inwardComp - 0.10).normalize();
+          if (inwardComp < 0) {
+            const reflectStrength = THREE.MathUtils.lerp(1.0, 2.0, bendWeight);
+            currDir.addScaledVector(this._inwardOrtho, -reflectStrength * inwardComp).normalize();
+          } else if (curlWeight > 0.05 && inwardComp < 0.20) {
+            currDir.addScaledVector(this._inwardOrtho, (0.20 - inwardComp) * curlWeight).normalize();
           }
+
           if (prevDir.dot(currDir) < -0.35) {
             currDir.copy(prevDir).multiplyScalar(-0.35).addScaledVector(this._inwardOrtho, 0.936).normalize();
           }
-        } else if (k === 1 && isFingerCurled) {
+        } else if (k === 1) {
           const inwardComp = currDir.dot(this._inwardOrtho);
           if (inwardComp < 0) {
-            currDir.addScaledVector(this._inwardOrtho, -2.0 * inwardComp).normalize();
+            const reflectStrength = THREE.MathUtils.lerp(0.9, 2.0, bendWeight);
+            currDir.addScaledVector(this._inwardOrtho, -reflectStrength * inwardComp).normalize();
           }
         }
 
@@ -661,7 +937,7 @@ export class HandEngine {
       }
     }
 
-    // [단계 B: 엄지-네 손가락 자석 핀치 접촉 IK]
+    // [단계 B: 엄지-손가락 자석 핀치 접촉 IK]
     const rThumbTip = BONE_RADIUS_RATIOS['thumb-phalanx-distal'] * livePalmLen * CONTACT_TIGHTNESS;
     const thumbKeys = ['thumb-metacarpal', 'thumb-phalanx-proximal', 'thumb-phalanx-distal', 'thumb-tip'];
     const thumbBaseLens = [
@@ -689,8 +965,8 @@ export class HandEngine {
       const snapRange = PINCH_SNAP_RADIUS_RATIO * livePalmLen;
 
       if (rawDist < snapRange || fkPadDist < desiredPadDist * 1.45) {
-        const wRaw = THREE.MathUtils.smoothstep(rawDist, snapRange, desiredPadDist * 0.85);
-        const wFk = THREE.MathUtils.smoothstep(fkPadDist, desiredPadDist * 1.45, desiredPadDist * 0.95);
+        const wRaw = THREE.MathUtils.smoothstep(snapRange, desiredPadDist * 0.85, rawDist);
+        const wFk = THREE.MathUtils.smoothstep(desiredPadDist * 1.45, desiredPadDist * 0.95, fkPadDist);
         const pinchWeight = Math.max(wRaw, wFk);
 
         if (pinchWeight > 0.05) {
@@ -723,7 +999,7 @@ export class HandEngine {
           const stretch = THREE.MathUtils.clamp(neededLen / Math.max(1e-4, totalBaseLen), 1.0, 1.12);
           const stretchedLens = baseLens.map((l) => l * stretch);
 
-          this.solveChainFABRIK(fKeys, stretchedLens, goalTipFinger, this.liveJointPos, pinchWeight);
+          solveChainFABRIK(fKeys, stretchedLens, goalTipFinger, this.liveJointPos, pinchWeight);
 
           thumbTargetAccum.addScaledVector(goalTipThumb, pinchWeight);
           thumbWeightSum += pinchWeight;
@@ -739,7 +1015,7 @@ export class HandEngine {
       const stretchedThumbLens = thumbBaseLens.map((l) => l * thumbStretch);
 
       const maxPinchW = Math.min(1.0, thumbWeightSum);
-      this.solveChainFABRIK(thumbKeys, stretchedThumbLens, finalThumbGoal, this.liveJointPos, maxPinchW);
+      solveChainFABRIK(thumbKeys, stretchedThumbLens, finalThumbGoal, this.liveJointPos, maxPinchW);
     }
 
     // [단계 C: 3D 캡슐-투-캡슐 관통 방지 솔버]
@@ -783,7 +1059,7 @@ export class HandEngine {
             getCapsuleSegment(tStart, tEnd, rT, capStartA, capEndA);
             getCapsuleSegment(fStart, fEnd, rF, capStartB, capEndB);
 
-            const { s, t, dist } = this.closestPointsBetweenSegments(capStartA, capEndA, capStartB, capEndB, ptA, ptB);
+            const { s, t, dist } = closestPointsBetweenSegments(capStartA, capEndA, capStartB, capEndB, ptA, ptB);
             const minDist = rT + rF;
 
             if (dist < minDist) {
@@ -810,7 +1086,7 @@ export class HandEngine {
       for (let i = 0; i < FINGER_SPECS.length - 1; i++) {
         const fp1 = FINGER_SPECS[i].prefix;
         const fp2 = FINGER_SPECS[i + 1].prefix;
-        const adjPairs: [string, string, string, string][] = [
+        const adjPairs = [
           [`${fp1}-phalanx-intermediate`, `${fp1}-phalanx-distal`, `${fp2}-phalanx-intermediate`, `${fp2}-phalanx-distal`],
           [`${fp1}-phalanx-distal`, `${fp1}-tip`, `${fp2}-phalanx-distal`, `${fp2}-tip`]
         ];
@@ -820,7 +1096,7 @@ export class HandEngine {
           getCapsuleSegment(s1, e1, r1, capStartA, capEndA);
           getCapsuleSegment(s2, e2, r2, capStartB, capEndB);
 
-          const { dist } = this.closestPointsBetweenSegments(capStartA, capEndA, capStartB, capEndB, ptA, ptB);
+          const { dist } = closestPointsBetweenSegments(capStartA, capEndA, capStartB, capEndB, ptA, ptB);
           if (dist < r1 + r2 && dist > 1e-6) {
             const overlap = (r1 + r2 - dist) * 0.45;
             pushDir.subVectors(ptB, ptA).divideScalar(dist);
@@ -832,9 +1108,9 @@ export class HandEngine {
     }
 
     // [단계 D: 최종 본 트랜스폼 적용]
-    this.applyBoneTransform(h, 'wrist');
+    this.applyBoneTransform(h, 'wrist', isFirstFrame);
 
-    Object.entries(FINGER_BONE_CHAINS).forEach(([, chain]) => {
+    Object.entries(FINGER_BONE_CHAINS).forEach(([fingerName, chain]) => {
       for (let k = 0; k < chain.length - 1; k++) {
         const [boneName, startKey, endKey] = chain[k];
         currDir.subVectors(this.liveJointPos[endKey], this.liveJointPos[startKey]);
@@ -852,33 +1128,51 @@ export class HandEngine {
         this.makeHingeQuat(currDir, currHingeX, this.liveFrameQuat[boneName]);
 
         prevDir.copy(currDir);
-        this.applyBoneTransform(h, boneName);
+        this.applyBoneTransform(h, boneName, isFirstFrame);
       }
 
       const tipBoneName = chain[chain.length - 1][0];
       const distalBoneName = chain[chain.length - 2][0];
       this.liveFrameQuat[tipBoneName] = this.liveFrameQuat[distalBoneName];
-      this.applyBoneTransform(h, tipBoneName);
+      this.applyBoneTransform(h, tipBoneName, isFirstFrame);
     });
+
+    h.bonesInitialized = true;
   }
 
-  updateHands(landmarksList: any[][], worldLandmarksList: any[][] | null, handednessList: any[]) {
-    if (this.glbHands.Left.root) this.glbHands.Left.root.visible = false;
-    if (this.glbHands.Right.root) this.glbHands.Right.root.visible = false;
+  updateHands(landmarksList: any[][], worldLandmarksList: any[][] | null, handednessList: any[], nowSec = performance.now() * 0.001) {
+    if (!this.isLoaded) return;
 
-    if (!landmarksList || landmarksList.length === 0) return;
+    if (!landmarksList || landmarksList.length === 0) {
+      (['Left', 'Right'] as const).forEach(side => {
+        const h = this.glbHands[side];
+        if (h.root) h.root.visible = false;
+        h.ptsInitialized = false;
+        h.bonesInitialized = false;
+      });
+      return;
+    }
 
-    const usedSides = new Set<string>();
+    const usedSides = new Set<'Left' | 'Right'>();
 
     for (let i = 0; i < landmarksList.length; i++) {
       const lm = landmarksList[i];
       const wlm = worldLandmarksList && worldLandmarksList[i] ? worldLandmarksList[i] : null;
 
-      let side: 'Left' | 'Right' = 'Left';
+      // MediaPipe label 판정
+      let rawLabel = 'Left';
       if (handednessList && handednessList[i] && handednessList[i].length > 0) {
-        const rawHand = handednessList[i][0].categoryName;
-        // 미러 보정
-        side = rawHand === 'Left' ? 'Right' : 'Left';
+        rawLabel = handednessList[i][0].categoryName || handednessList[i][0].displayName || 'Left';
+      }
+
+      // MediaPipe의 미러링 기준: 전면 카메라 거울상에서 실제 오른손은 'Left'로 라벨링됨
+      const isActualRightHand = (rawLabel === 'Left');
+
+      let side: 'Left' | 'Right';
+      if (this.isMirror) {
+        side = isActualRightHand ? 'Left' : 'Right';
+      } else {
+        side = isActualRightHand ? 'Right' : 'Left';
       }
 
       if (usedSides.has(side)) {
@@ -887,16 +1181,31 @@ export class HandEngine {
       usedSides.add(side);
 
       const handObj = this.glbHands[side];
-      this.computeHybridLandmarks(lm, wlm, handObj.pts);
+      this.computeHybridLandmarks(lm, wlm, handObj, nowSec);
 
       if (handObj.loaded && handObj.root) {
         handObj.root.visible = true;
-        this.updateGlbHand(side, handObj.pts);
+        this.updateGlbHand(side, handObj.pts, nowSec);
       }
     }
+
+    // 감지되지 않은 손은 숨김 및 필터 리셋
+    (['Left', 'Right'] as const).forEach(side => {
+      if (!usedSides.has(side)) {
+        const h = this.glbHands[side];
+        if (h.root) h.root.visible = false;
+        h.ptsInitialized = false;
+        h.bonesInitialized = false;
+      }
+    });
   }
 
   dispose() {
+    if (this.keydownBound && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this.handleKeyDown);
+      this.keydownBound = false;
+    }
+
     (['Left', 'Right'] as const).forEach(side => {
       const h = this.glbHands[side];
       if (h.root && this.scene) {

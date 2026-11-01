@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   title: "HD HYUNDAI ROBOTICS | ROBOT VIEWER",
   description: "HD Hyundai Robotics Viewer Kiosk",
   icons: {
-    icon: "/viewer/img/hdrobotics_symbol.svg",
+    icon: "https://72dot.com/viewer/img/hdrobotics_symbol.svg",
   },
 };
 

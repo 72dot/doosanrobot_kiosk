@@ -4,6 +4,7 @@ import { useViewerStore } from '../store/useViewerStore';
 import { VIEWER_CONFIG } from './config';
 import { GestureRecognizer } from "@mediapipe/tasks-vision";
 import * as THREE from 'three';
+import { handEngine } from './hand-engine';
 
 export class AppController {
     webcamRunning = false;
@@ -289,7 +290,8 @@ export class AppController {
 
             const nowSec = startTimeMs / 1000.0;
 
-            if (this.results && this.results.landmarks) {
+            if (this.results && this.results.landmarks && this.results.landmarks.length > 0) {
+                handEngine.updateHands(this.results.landmarks, this.results.worldLandmarks || null, this.results.handedness || []);
                 for (let i = 0; i < this.results.landmarks.length; i++) {
                     let rawLandmarks = this.results.landmarks[i]; let handedness = "Unknown";
                     if (this.results.handedness && this.results.handedness[i] && this.results.handedness[i].length > 0) {
@@ -312,7 +314,8 @@ export class AppController {
                     if (ACTIVE_GESTURES.includes(gestureName)) isAnyHandActive = true;
 
                     if (drawingUtils) {
-                        const connectorColor = this.hexToRgba(VIEWER_CONFIG.visuals.mediapipe.connectors.color, this.currentHandAlpha); const landmarkColor = this.hexToRgba(VIEWER_CONFIG.visuals.mediapipe.landmarks.color, this.currentHandAlpha);
+                        const connectorColor = this.hexToRgba(VIEWER_CONFIG.visuals.mediapipe.connectors.color, 0.0);
+                        const landmarkColor = this.hexToRgba(VIEWER_CONFIG.visuals.mediapipe.landmarks.color, 0.0);
                         drawingUtils.drawConnectors(landmarks, GestureRecognizer.HAND_CONNECTIONS, { ...VIEWER_CONFIG.visuals.mediapipe.connectors, color: connectorColor, fillColor: connectorColor });
                         drawingUtils.drawLandmarks(landmarks, { ...VIEWER_CONFIG.visuals.mediapipe.landmarks, color: landmarkColor, fillColor: landmarkColor });
                     }
@@ -353,6 +356,8 @@ export class AppController {
                     if (h === "Left") { detectedLeft = displayGesture; leftHandData = { gesture: gestureName, pos: pos }; }
                     else if (h === "Right") { detectedRight = displayGesture; rightHandData = { gesture: gestureName, pos: pos }; }
                 }
+            } else {
+                handEngine.updateHands([], null, []);
             }
 
             if (state.appState === 'MENU') {

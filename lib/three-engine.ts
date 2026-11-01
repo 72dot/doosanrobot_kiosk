@@ -10,6 +10,7 @@ import * as jsyaml from 'js-yaml';
 import { VIEWER_CONFIG, ASSETS_BASE_URL } from './config';
 import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
 import { useViewerStore } from '../store/useViewerStore';
+import { handEngine } from './hand-engine';
 
 const toRad = (deg: number) => deg * (Math.PI / 180);
 const toDeg = (rad: number) => rad * (180 / Math.PI);
@@ -23,6 +24,9 @@ class ThreeEngine {
 
   menuGroup = new THREE.Group();
   modelGroup = new THREE.Group();
+
+  handScene = new THREE.Scene();
+  handCamera = new THREE.PerspectiveCamera(45, 1, 0.01, 50);
   lastRenderTime = performance.now();
   mixer: THREE.AnimationMixer | null = null;
 
@@ -120,6 +124,12 @@ class ThreeEngine {
     this.composer.addPass(renderScene); this.composer.addPass(this.bloomPass); this.composer.addPass(outputPass);
 
     window.addEventListener('resize', this.resizeHandler);
+
+    this.handCamera.aspect = window.innerWidth / window.innerHeight;
+    this.handCamera.position.set(0, 0, 2.0);
+    this.handCamera.updateProjectionMatrix();
+    handEngine.init(this.handScene, this.handCamera);
+
     this.startLoop();
   }
 
@@ -128,11 +138,16 @@ class ThreeEngine {
     window.removeEventListener('resize', this.resizeHandler);
     this.renderer?.dispose();
     this.composer?.dispose();
+    handEngine.dispose();
   }
 
   onWindowResize() {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
+
+    this.handCamera.aspect = window.innerWidth / window.innerHeight;
+    this.handCamera.updateProjectionMatrix();
+
     this.renderer?.setSize(window.innerWidth, window.innerHeight);
     this.composer?.setSize(window.innerWidth, window.innerHeight);
   }
@@ -168,6 +183,10 @@ class ThreeEngine {
           }
           if (s.menu_glow) { VIEWER_CONFIG.visuals.menu_glow = s.menu_glow; }
           else { VIEWER_CONFIG.visuals.menu_glow = { color: "#00a141", intensity: 10.0 }; }
+          if (s.holo_hand) {
+            VIEWER_CONFIG.visuals.holo_hand = Object.assign(VIEWER_CONFIG.visuals.holo_hand || {}, s.holo_hand);
+            handEngine.updateHoloStyle(VIEWER_CONFIG.visuals.holo_hand);
+          }
         }
       }
       this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
@@ -402,6 +421,12 @@ class ThreeEngine {
     this.updateMenuGlowAnimations();
 
     if (this.composer) this.composer.render(); else this.renderer?.render(this.scene, this.camera);
+
+    if (this.renderer && this.handScene && this.handCamera) {
+      this.renderer.autoClear = false;
+      this.renderer.clearDepth();
+      this.renderer.render(this.handScene, this.handCamera);
+    }
   }
 
   // Utils for animations

@@ -2,14 +2,14 @@
 
 @font-face {
     font-family: 'HYUNDAI';
-    src: url('/viewer/fonts/HYUNDAI.woff2') format('woff2');
+    src: url('https://72dot.com/viewer/fonts/HYUNDAI.woff2') format('woff2');
     font-style: normal;
 }
 
 @font-face {
     font-family: 'HYUNDAI';
     font-weight: bold;
-    src: url('/viewer/fonts/HYUNDAIBold.woff2') format('woff2');
+    src: url('https://72dot.com/viewer/fonts/HYUNDAIBold.woff2') format('woff2');
     font-style: normal;
 }
 

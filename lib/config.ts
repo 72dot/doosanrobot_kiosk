@@ -1,4 +1,4 @@
-export const ASSETS_BASE_URL = '/viewer/';
+export const ASSETS_BASE_URL = 'https://72dot.com/viewer/';
 
 export const VIEWER_CONFIG = {
   modelPath: `${ASSETS_BASE_URL}models/`,
@@ -15,6 +15,15 @@ export const VIEWER_CONFIG = {
       connectors: { color: "#00a141", lineWidth: 4 },
       landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }
     },
-    menu_glow: { color: "#00a141", intensity: 10.0 }
+    menu_glow: { color: "#00a141", intensity: 10.0 },
+    holo_hand: {
+      coreColor: "#003355",
+      rimColor: "#00ffff",
+      fresnelPower: 0.8,
+      coreAlpha: 0.0,
+      rimAlpha: 1.0,
+      contactTightness: 0.75,
+      pinchSnapRadiusRatio: 0.20
+    }
   }
 };

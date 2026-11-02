@@ -25,6 +25,18 @@ export const VIEWER_CONFIG = {
       contactTightness: 0.75,
       pinchSnapRadiusRatio: 0.20,
       perspective: false
+    },
+    selection: {
+      tint_color: "#00ad1d",
+      tint_alpha: 0.3
+    },
+    outline: {
+      edgeStrength: 10.0,
+      edgeGlow: 1.0,
+      edgeThickness: 4.0,
+      pulsePeriod: 1.5,
+      visibleEdgeColor: "#5cff77",
+      hiddenEdgeColor: "#030704"
     }
   }
 };

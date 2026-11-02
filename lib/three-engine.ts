@@ -5,6 +5,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
 import gsap from 'gsap';
 import * as jsyaml from 'js-yaml';
 import { VIEWER_CONFIG, ASSETS_BASE_URL } from './config';
@@ -22,6 +23,7 @@ class ThreeEngine {
   handRenderer: THREE.WebGLRenderer | null = null;
   composer!: EffectComposer;
   bloomPass!: UnrealBloomPass;
+  outlinePass!: OutlinePass;
 
   menuGroup = new THREE.Group();
   modelGroup = new THREE.Group();
@@ -127,11 +129,16 @@ class ThreeEngine {
     }
 
     const renderScene = new RenderPass(this.scene, this.camera);
+    this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
+    this.updateOutlineConfig();
     const bloomParams = { strength: 0.01, radius: 0.0, threshold: 5.59 };
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
     const outputPass = new OutputPass();
     this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(renderScene); this.composer.addPass(this.bloomPass); this.composer.addPass(outputPass);
+    this.composer.addPass(renderScene);
+    this.composer.addPass(this.outlinePass);
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(outputPass);
 
     window.addEventListener('resize', this.resizeHandler);
 
@@ -162,6 +169,19 @@ class ThreeEngine {
     this.renderer?.setSize(window.innerWidth, window.innerHeight);
     this.handRenderer?.setSize(window.innerWidth, window.innerHeight);
     this.composer?.setSize(window.innerWidth, window.innerHeight);
+    this.outlinePass?.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  updateOutlineConfig(config?: any) {
+    if (!this.outlinePass) return;
+    const conf = config || VIEWER_CONFIG.visuals.outline;
+    if (!conf) return;
+    if (conf.edgeStrength !== undefined) this.outlinePass.edgeStrength = Number(conf.edgeStrength);
+    if (conf.edgeGlow !== undefined) this.outlinePass.edgeGlow = Number(conf.edgeGlow);
+    if (conf.edgeThickness !== undefined) this.outlinePass.edgeThickness = Number(conf.edgeThickness);
+    if (conf.pulsePeriod !== undefined) this.outlinePass.pulsePeriod = Number(conf.pulsePeriod);
+    if (conf.visibleEdgeColor) this.outlinePass.visibleEdgeColor.set(conf.visibleEdgeColor);
+    if (conf.hiddenEdgeColor) this.outlinePass.hiddenEdgeColor.set(conf.hiddenEdgeColor);
   }
 
   async loadCatalogData(onProgress: (p: number) => void) {
@@ -198,6 +218,15 @@ class ThreeEngine {
           if (s.holo_hand) {
             VIEWER_CONFIG.visuals.holo_hand = Object.assign(VIEWER_CONFIG.visuals.holo_hand || {}, s.holo_hand);
             handEngine.updateHoloStyle(VIEWER_CONFIG.visuals.holo_hand);
+          }
+          if (s.selection) {
+            VIEWER_CONFIG.visuals.selection = Object.assign(VIEWER_CONFIG.visuals.selection || {}, s.selection);
+            if (s.selection.tint_color) this.selectionColor = new THREE.Color(s.selection.tint_color).getHex();
+            if (s.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(s.selection.tint_alpha);
+          }
+          if (s.outline) {
+            VIEWER_CONFIG.visuals.outline = Object.assign(VIEWER_CONFIG.visuals.outline || {}, s.outline);
+            this.updateOutlineConfig(VIEWER_CONFIG.visuals.outline);
           }
         }
       }
@@ -602,10 +631,23 @@ class ThreeEngine {
       if (this.selectedMesh !== hitMesh) {
         if (this.selectedMesh) this.registerFade(this.selectedMesh, 0);
         this.selectedMesh = hitMesh; this.registerFade(this.selectedMesh, 1);
+        if (this.outlinePass) {
+          // 하위 자식 노드로 traverse가 전파되어 로봇 전체가 아웃라인 처리되는 것을 방지하고, 오직 선택된 단일 메쉬만 격리 전달
+          const isolatedTarget = Object.create(hitMesh);
+          isolatedTarget.traverse = function(callback: (obj: THREE.Object3D) => void) {
+            callback(hitMesh);
+          };
+          this.outlinePass.selectedObjects = [isolatedTarget];
+        }
         store.setSelectedPart(hitMesh.name.replace(/_/g, ' ').toUpperCase());
       }
     } else {
-      if (this.selectedMesh) { this.registerFade(this.selectedMesh, 0); this.selectedMesh = null; store.setSelectedPart("Ready"); }
+      if (this.selectedMesh) {
+        this.registerFade(this.selectedMesh, 0);
+        this.selectedMesh = null;
+        if (this.outlinePass) this.outlinePass.selectedObjects = [];
+        store.setSelectedPart("Ready");
+      }
     }
   }
 
@@ -685,6 +727,7 @@ class ThreeEngine {
       this.modelGroup.remove(child);
     }
     this.JOINT_CONFIG = []; this.selectableNodeNames = []; this.selectedMesh = null; this.selectionFades.clear();
+    if (this.outlinePass) this.outlinePass.selectedObjects = [];
     if (this.mixer) { this.mixer.stopAllAction(); this.mixer = null; }
     for (let key in this.loadedJoints) delete this.loadedJoints[key];
     for (let key in this.jointRings) { if (this.jointRings[key].geometry) this.jointRings[key].geometry.dispose(); if ((this.jointRings[key] as any).material) (this.jointRings[key] as any).material.dispose(); delete this.jointRings[key]; }

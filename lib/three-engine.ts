@@ -350,7 +350,14 @@ class ThreeEngine {
     if (!fileToLoad || fileToLoad.startsWith('empty')) { onProgress(100); return; }
     await this.loadJointConfig();
     return new Promise<void>((resolve, reject) => {
-      new GLTFLoader().setPath(VIEWER_CONFIG.modelPath).load(fileToLoad, (gltf) => {
+      const loader = new GLTFLoader().setPath(VIEWER_CONFIG.modelPath);
+      // GLB 내장 Blob 텍스처 로드 시 fetch() 대신 new Image() (TextureLoader)를 사용하도록 등록하여 CSP connect-src 차단 방지
+      loader.register((parser) => {
+        parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
+        return { name: 'CSP_TextureLoader_Fix' };
+      });
+
+      loader.load(fileToLoad, (gltf) => {
         const model = gltf.scene;
         if (gltf.animations && gltf.animations.length > 0) { this.mixer = new THREE.AnimationMixer(model); gltf.animations.forEach((clip) => this.mixer!.clipAction(clip).play()); }
         const box = new THREE.Box3().setFromObject(model); const center = box.getCenter(new THREE.Vector3()); const size = box.getSize(new THREE.Vector3());

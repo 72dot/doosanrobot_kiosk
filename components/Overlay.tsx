@@ -57,7 +57,7 @@ export function Overlay() {
             <GlassCard title="MENU" className="flex-1">
               <ActionRow badge="SCROLL↑" keys={<><Keycap>L✊</Keycap> <span className="text-[#666] font-bold text-[0.8rem] mx-[2px]">or</span> <Keycap>R <span className="emoji_flip">✊</span></Keycap></>} desc="상/좌 방향으로 주먹 이동" />
               <ActionRow badge="SCROLL↓" keys={<><Keycap>L✊</Keycap> <span className="text-[#666] font-bold text-[0.8rem] mx-[2px]">or</span> <Keycap>R <span className="emoji_flip">✊</span></Keycap></>} desc="하/우 방향으로 주먹 이동" />
-              <ActionRow badge="FOCUS" keys={<><Keycap>L🖐️</Keycap> <span className="text-[#666] font-bold text-[0.8rem] mx-[2px]">or</span> <Keycap>R <span className="emoji_flip">🖐️</span></Keycap></>} desc="엄지/검지 끝 <br>썸네일 위에 호버" />
+              <ActionRow badge="FOCUS" keys={<><Keycap>L🖐️</Keycap> <span className="text-[#666] font-bold text-[0.8rem] mx-[2px]">or</span> <Keycap>R <span className="emoji_flip">🖐️</span></Keycap></>} desc="썸네일 위에 엄지/검지 끝" />
             </GlassCard>
           </div>
 
@@ -67,9 +67,9 @@ export function Overlay() {
 
               <h4 className="text-[1.1rem] font-bold tracking-wider mb-[12px] text-[#333] border-l-[4px] border-[var(--color1)] pl-[10px]">로봇 전체</h4>
               <div className="mb-[20px]">
-                <ActionRow badge="ZOOM" keys={<><Keycap>L✊</Keycap> <span className="text-[#666] font-bold text-[0.8rem] mx-[2px]"><span className="material-symbols-outlined">add_2</span></span> <Keycap>R <span className="emoji_flip">✊</span></Keycap></>} desc="양 주먹 간격 조절 ↔ 확대/축소" />
-                <ActionRow badge="MOVE" keys={<><Keycap>L✊</Keycap></>} desc="좌 주먹 상하좌우 이동 → 전체 이동" />
-                <ActionRow badge="ROTATE" keys={<><Keycap>R <span className="emoji_flip">✊</span></Keycap></>} desc="우 주먹 상하좌우 이동 → 전체 회전" />
+                <ActionRow badge="ZOOM" keys={<><Keycap>L✊</Keycap> <span className="text-[#666] font-bold text-[0.8rem] mx-[2px]"><span className="material-symbols-outlined">add_2</span></span> <Keycap>R <span className="emoji_flip">✊</span></Keycap></>} desc="주먹 간격 ↔ 확대/축소" />
+                <ActionRow badge="MOVE" keys={<><Keycap>L✊</Keycap></>} desc="상하좌우 이동" />
+                <ActionRow badge="ROTATE" keys={<><Keycap>R <span className="emoji_flip">✊</span></Keycap></>} desc="상하:X축 좌우:Y축<br>손목 좌우 회전:Z축 회전" />
               </div>
 
               <h4 className="text-[1.1rem] font-bold tracking-wider mb-[12px] text-[#333] border-l-[4px] border-[var(--color1)] pl-[10px]">관절 제어</h4>

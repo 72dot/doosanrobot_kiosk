@@ -23,6 +23,7 @@ export class AppController {
 
     prevLeftPos: any = null;
     prevRightPos: any = null;
+    prevRightAngle: number | null = null;
     prevHandDist: any = null;
     prevPointingPos: any = null;
 
@@ -213,7 +214,7 @@ export class AppController {
         VIEWER_CONFIG.modelFile = modelId + '.glb'; VIEWER_CONFIG.configFile = modelId + '.json'; VIEWER_CONFIG.title = modelName;
         state.setLoadingPercent(0);
         await this.runLoadingStep("3D Model", 100, (cb) => threeEngine.loadModelAssets(cb, VIEWER_CONFIG.modelFile));
-        state.setAppState('VIEWER'); state.setTargetZoomPercent(100); threeEngine.currentZoomPercent = 100; state.setTargetPosition(0, 0); state.setTargetRotation(0, 0); this.applyUIState();
+        state.setAppState('VIEWER'); state.setTargetZoomPercent(100); threeEngine.currentZoomPercent = 100; state.setTargetPosition(0, 0); state.setTargetRotation(0, 0, 0); this.applyUIState();
         
         await new Promise(r => setTimeout(r, 200));
         state.setErasing(true);
@@ -230,7 +231,7 @@ export class AppController {
 
         const isModified = () => {
             if (Math.abs(state.targetPositionX) > 0.01 || Math.abs(state.targetPositionY) > 0.01) return true;
-            if (Math.abs(state.targetRotationX) > 0.01 || Math.abs(state.targetRotationY) > 0.01) return true;
+            if (Math.abs(state.targetRotationX) > 0.01 || Math.abs(state.targetRotationY) > 0.01 || Math.abs(state.targetRotationZ) > 0.01) return true;
             if (Math.abs(state.targetZoomPercent - 100) > 0.1) return true;
             for (const config of threeEngine.JOINT_CONFIG) { const currentDeg = threeEngine.logicalTargets[config.id] || 0; if (Math.abs(currentDeg) > 0.5) return true; }
             if (threeEngine.selectedMesh !== null) return true; return false;
@@ -238,7 +239,7 @@ export class AppController {
 
         if (isModified()) {
             threeEngine.isResetSequenceActive = true; threeEngine.resetAllJoints();
-            state.setTargetZoomPercent(100); state.setTargetPosition(0, 0); state.setTargetRotation(0, 0); threeEngine.applySelection(null);
+            state.setTargetZoomPercent(100); state.setTargetPosition(0, 0); state.setTargetRotation(0, 0, 0); threeEngine.applySelection(null);
             setTimeout(() => { this.switchToMenu(); threeEngine.isResetSequenceActive = false; }, 2000);
         } else { threeEngine.applySelection(null); this.switchToMenu(); }
     }
@@ -313,6 +314,10 @@ export class AppController {
                     if (pinchRatio < 0.2 && sepRatio > 0.25) { gestureName = "Pinch"; }
                     if (ACTIVE_GESTURES.includes(gestureName)) isAnyHandActive = true;
 
+                    // 손목(0번)과 중지 관절(9번)의 각도(라디안) 계산 (손목 회전/Roll 감지)
+                    const middleMcp = landmarks[9];
+                    const handRollAngle = Math.atan2(middleMcp.x - wrist.x, -(middleMcp.y - wrist.y));
+
                     if (drawingUtils) {
                         const connectorColor = this.hexToRgba(VIEWER_CONFIG.visuals.mediapipe.connectors.color, 0.0);
                         const landmarkColor = this.hexToRgba(VIEWER_CONFIG.visuals.mediapipe.landmarks.color, 0.0);
@@ -353,8 +358,8 @@ export class AppController {
                         else if (h === "Right") { rightHoverHit = currentHitObj; if (currentHandPinchReleased) { rightHoverHit = this.pinchLockedTarget["Right"] || null; rightPinchFlag = true; this.pinchLockedTarget["Right"] = null; } }
                     }
 
-                    if (h === "Left") { detectedLeft = displayGesture; leftHandData = { gesture: gestureName, pos: pos }; }
-                    else if (h === "Right") { detectedRight = displayGesture; rightHandData = { gesture: gestureName, pos: pos }; }
+                    if (h === "Left") { detectedLeft = displayGesture; leftHandData = { gesture: gestureName, pos: pos, angle: handRollAngle }; }
+                    else if (h === "Right") { detectedRight = displayGesture; rightHandData = { gesture: gestureName, pos: pos, angle: handRollAngle }; }
                 }
             } else {
                 handEngine.updateHands([], null, []);
@@ -377,7 +382,7 @@ export class AppController {
             const isThumbReset = (leftHandData && rightHandData && leftHandData.gesture === "Thumb_Up" && rightHandData.gesture === "Thumb_Up");
 
             if (isVictoryReset) { currentMode = "MENU"; if (state.appState === 'VIEWER') { this.startResetAndSwitchSequence(); } }
-            else if (isThumbReset) { currentMode = "RESET"; if (state.appState === 'VIEWER' && !threeEngine.isResetSequenceActive) { threeEngine.resetAllJoints(); state.setTargetZoomPercent(100); state.setTargetPosition(0, 0); state.setTargetRotation(0, 0); threeEngine.applySelection(null); } }
+            else if (isThumbReset) { currentMode = "RESET"; if (state.appState === 'VIEWER' && !threeEngine.isResetSequenceActive) { threeEngine.resetAllJoints(); state.setTargetZoomPercent(100); state.setTargetPosition(0, 0); state.setTargetRotation(0, 0, 0); threeEngine.applySelection(null); } }
             else if (state.appState === 'MENU') {
                 if (threeEngine.isIntroAnimating) { currentMode = "INTRO"; }
                 else if (pinchDetected && targetMeshToSelect && !threeEngine.isTransitioning && !threeEngine.transitionData.isActive) { this.lastSelectedTime = now; currentMode = "SELECTED"; threeEngine.startTransitionToViewer(targetMeshToSelect); }
@@ -420,12 +425,25 @@ export class AppController {
 
                     if (rightHandData && rightHandData.gesture === "Closed_Fist" && (!leftHandData || leftHandData.gesture !== "Closed_Fist")) {
                         currentMode = "ROTATE";
-                        if (this.prevRightPos !== null) {
-                            const dX = rightHandData.pos.x - this.prevRightPos.x; const dY = rightHandData.pos.y - this.prevRightPos.y;
-                            state.setTargetRotation(state.targetRotationX + dY * 2.5, state.targetRotationY - dX * 2.5);
+                        if (this.prevRightPos !== null && this.prevRightAngle !== null && rightHandData.angle !== undefined) {
+                            const dX = rightHandData.pos.x - this.prevRightPos.x;
+                            const dY = rightHandData.pos.y - this.prevRightPos.y;
+                            let dAngle = rightHandData.angle - this.prevRightAngle;
+                            if (dAngle > Math.PI) dAngle -= Math.PI * 2;
+                            if (dAngle < -Math.PI) dAngle += Math.PI * 2;
+
+                            state.setTargetRotation(
+                                state.targetRotationX + dY * 2.5,
+                                state.targetRotationY - dX * 2.5,
+                                state.targetRotationZ + dAngle * 1.5
+                            );
                         }
                         this.prevRightPos = rightHandData.pos;
-                    } else { this.prevRightPos = null; }
+                        this.prevRightAngle = rightHandData.angle ?? null;
+                    } else {
+                        this.prevRightPos = null;
+                        this.prevRightAngle = null;
+                    }
                 }
             }
 

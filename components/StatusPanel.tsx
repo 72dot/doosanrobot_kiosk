@@ -4,10 +4,12 @@ import { useEffect, useRef } from 'react';
 import { useViewerStore } from '../store/useViewerStore';
 import { TextScramble } from '../lib/text-scramble';
 
+const toDeg = (rad: number) => (rad * 180 / Math.PI);
+
 export function StatusPanel() {
   const { 
     appState, 
-    targetRotationX, targetRotationY, 
+    targetRotationX, targetRotationY, targetRotationZ,
     targetZoomPercent, selectedPart, 
     gestureModeStr, gestureLeftStr, gestureRightStr 
   } = useViewerStore();
@@ -48,8 +50,9 @@ export function StatusPanel() {
           <>
             <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] block">ROBOT STATUS</span>
             <div id="robot-col" className="grid grid-cols-[1fr_1fr_1fr] gap-[5px] mb-[10px]">
-              <div><span className="label text-[var(--color4)] mr-[5px]">X Axis</span><span>{targetRotationX.toFixed(1)}</span>°</div>
-              <div><span className="label text-[var(--color4)] mr-[5px]">Y Axis</span><span>{targetRotationY.toFixed(1)}</span>°</div>
+              <div><span className="label text-[var(--color4)] mr-[5px]">X Axis</span><span>{(-toDeg(targetRotationX)).toFixed(1)}</span>°</div>
+              <div><span className="label text-[var(--color4)] mr-[5px]">Y Axis</span><span>{toDeg(targetRotationY).toFixed(1)}</span>°</div>
+              <div><span className="label text-[var(--color4)] mr-[5px]">Z Axis</span><span>{(-toDeg(targetRotationZ)).toFixed(1)}</span>°</div>
             </div>
             <div id="robot-col" className="grid grid-cols-[1fr_1fr_1fr] gap-[5px] mb-[10px]">
               <div><span className="label text-[var(--color4)] mr-[5px]">ZOOM</span><span>{Math.round(targetZoomPercent)}</span>%</div>

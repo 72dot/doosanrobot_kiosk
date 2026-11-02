@@ -463,6 +463,7 @@ class ThreeEngine {
     this.modelGroup.position.lerp(new THREE.Vector3(state.targetPositionX, state.targetPositionY, 0), 0.05);
     this.modelGroup.rotation.x += (state.targetRotationX - this.modelGroup.rotation.x) * 0.05;
     this.modelGroup.rotation.y += (state.targetRotationY - this.modelGroup.rotation.y) * 0.05;
+    this.modelGroup.rotation.z += (state.targetRotationZ - this.modelGroup.rotation.z) * 0.05;
 
     this.updateJointAnimations();
     this.updateSelectionFades(delta);

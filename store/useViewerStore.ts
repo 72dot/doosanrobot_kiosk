@@ -16,7 +16,8 @@ interface ViewerState {
 
   targetRotationX: number;
   targetRotationY: number;
-  setTargetRotation: (x: number, y: number) => void;
+  targetRotationZ: number;
+  setTargetRotation: (x: number, y: number, z?: number) => void;
 
   selectedPart: string;
   setSelectedPart: (partName: string | null) => void;
@@ -60,7 +61,8 @@ export const useViewerStore = create<ViewerState>((set) => ({
 
   targetRotationX: 0,
   targetRotationY: 0,
-  setTargetRotation: (x, y) => set({ targetRotationX: x, targetRotationY: y }),
+  targetRotationZ: 0,
+  setTargetRotation: (x, y, z = 0) => set({ targetRotationX: x, targetRotationY: y, targetRotationZ: z }),
 
   selectedPart: 'Ready',
   setSelectedPart: (partName) => set({ selectedPart: partName || 'Ready' }),

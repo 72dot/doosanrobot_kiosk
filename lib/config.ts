@@ -2,7 +2,7 @@ export const ASSETS_BASE_URL = 'https://72dot.com/viewer/';
 
 export const VIEWER_CONFIG = {
   modelPath: `${ASSETS_BASE_URL}models/`,
-  modelFile: 'empty.gltf',
+  modelFile: null as string | null,
   configFile: null as string | null,
   envPath: `${ASSETS_BASE_URL}textures/`,
   envFile: 'envmap.hdr',

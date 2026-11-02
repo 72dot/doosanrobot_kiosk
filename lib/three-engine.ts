@@ -347,7 +347,7 @@ class ThreeEngine {
 
   async loadModelAssets(onProgress: (p: number) => void, specificFile: string | null = null) {
     const fileToLoad = specificFile || VIEWER_CONFIG.modelFile;
-    if (fileToLoad === 'empty.gltf') { onProgress(100); return; }
+    if (!fileToLoad || fileToLoad.startsWith('empty')) { onProgress(100); return; }
     await this.loadJointConfig();
     return new Promise<void>((resolve, reject) => {
       new GLTFLoader().setPath(VIEWER_CONFIG.modelPath).load(fileToLoad, (gltf) => {

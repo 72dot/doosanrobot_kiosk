@@ -261,7 +261,7 @@ class ThreeEngine {
       };
       img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 0.2)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
 
-      const glassParams = { color: 0xffffff, metalness: 0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, envMapIntensity: 1.5, transparent: true, side: THREE.DoubleSide };
+      const glassParams = { color: 0xecf0f6, metalness: 0.0, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, dispersion: 2.0, envMapIntensity: 0.0, transparent: true, side: THREE.DoubleSide };
       const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);

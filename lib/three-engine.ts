@@ -19,6 +19,7 @@ class ThreeEngine {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000); // aspect updated on resize
   renderer!: THREE.WebGLRenderer;
+  handRenderer: THREE.WebGLRenderer | null = null;
   composer!: EffectComposer;
   bloomPass!: UnrealBloomPass;
 
@@ -102,7 +103,7 @@ class ThreeEngine {
     this.resizeHandler = this.onWindowResize.bind(this);
   }
 
-  init(container: HTMLElement) {
+  init(container: HTMLElement, handContainer?: HTMLElement | null) {
     if (this.renderer) return;
 
     this.camera.aspect = window.innerWidth / window.innerHeight;
@@ -115,6 +116,15 @@ class ThreeEngine {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
+
+    if (handContainer) {
+      this.handRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+      this.handRenderer.setSize(window.innerWidth, window.innerHeight);
+      this.handRenderer.setPixelRatio(window.devicePixelRatio);
+      this.handRenderer.outputColorSpace = THREE.SRGBColorSpace;
+      this.handRenderer.setClearColor(0x000000, 0); // 완전 투명 배경
+      handContainer.appendChild(this.handRenderer.domElement);
+    }
 
     const renderScene = new RenderPass(this.scene, this.camera);
     const bloomParams = { strength: 0.01, radius: 0.0, threshold: 5.59 };
@@ -137,6 +147,7 @@ class ThreeEngine {
     if (this.animationId) cancelAnimationFrame(this.animationId);
     window.removeEventListener('resize', this.resizeHandler);
     this.renderer?.dispose();
+    this.handRenderer?.dispose();
     this.composer?.dispose();
     handEngine.dispose();
   }
@@ -149,6 +160,7 @@ class ThreeEngine {
     this.handCamera.updateProjectionMatrix();
 
     this.renderer?.setSize(window.innerWidth, window.innerHeight);
+    this.handRenderer?.setSize(window.innerWidth, window.innerHeight);
     this.composer?.setSize(window.innerWidth, window.innerHeight);
   }
 
@@ -422,7 +434,9 @@ class ThreeEngine {
 
     if (this.composer) this.composer.render(); else this.renderer?.render(this.scene, this.camera);
 
-    if (this.renderer && this.handScene && this.handCamera) {
+    if (this.handRenderer && this.handScene && this.handCamera) {
+      this.handRenderer.render(this.handScene, this.handCamera);
+    } else if (this.renderer && this.handScene && this.handCamera) {
       this.renderer.autoClear = false;
       this.renderer.clearDepth();
       this.renderer.render(this.handScene, this.handCamera);

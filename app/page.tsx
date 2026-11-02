@@ -10,10 +10,11 @@ import { threeEngine } from '@/lib/three-engine';
 
 export default function Home() {
   const containerRef = useRef<HTMLDivElement>(null);
+  const handContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (containerRef.current) {
-      threeEngine.init(containerRef.current);
+      threeEngine.init(containerRef.current, handContainerRef.current);
     }
 
     const KIOSK_MODE = true;
@@ -34,8 +35,8 @@ export default function Home() {
 
   return (
     <main className="w-full h-screen overflow-hidden bg-[var(--color3)]">
-      {/* 3D 뷰어 캔버스 컨테이너 */}
-      <div ref={containerRef} className="absolute top-0 left-0 w-full h-full" />
+      {/* 3D 뷰어 캔버스 컨테이너 (z-0) */}
+      <div ref={containerRef} className="absolute top-0 left-0 w-full h-full z-0" />
 
       {/* 상태 로딩 UI */}
       <Preloader />
@@ -47,6 +48,13 @@ export default function Home() {
         <StatusPanel />
         <WebcamPreview />
       </div>
+
+      {/* 홀로핸드 3D 전용 투명 캔버스 컨테이너 (z-[1000] - 항상 최상단) */}
+      <div
+        ref={handContainerRef}
+        id="holo-hand-container"
+        className="absolute top-0 left-0 w-full h-full z-[1000] pointer-events-none"
+      />
     </main>
   );
 }

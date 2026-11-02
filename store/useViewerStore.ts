@@ -40,6 +40,11 @@ interface ViewerState {
 
   isErasing: boolean;
   setErasing: (erasing: boolean) => void;
+
+  isPerspective: boolean;
+  isPerspectiveOverridden: boolean;
+  setPerspective: (isPerspective: boolean, isUserOverride?: boolean) => void;
+  togglePerspective: () => void;
 }
 
 export const useViewerStore = create<ViewerState>((set) => ({
@@ -82,5 +87,22 @@ export const useViewerStore = create<ViewerState>((set) => ({
   setOverlayOpen: (isOpen) => set({ isOverlayOpen: isOpen }),
 
   isErasing: false,
-  setErasing: (erasing) => set({ isErasing: erasing })
+  setErasing: (erasing) => set({ isErasing: erasing }),
+
+  isPerspective: false,
+  isPerspectiveOverridden: false,
+  setPerspective: (isPerspective, isUserOverride = false) => set((state) => {
+    if (state.isPerspectiveOverridden && !isUserOverride) {
+      // 사용자가 수동으로 변경한 상태라면 외부(카탈로그 로드 등)의 기본값 덮어쓰기 무시
+      return {};
+    }
+    return {
+      isPerspective,
+      isPerspectiveOverridden: state.isPerspectiveOverridden || isUserOverride
+    };
+  }),
+  togglePerspective: () => set((state) => ({
+    isPerspective: !state.isPerspective,
+    isPerspectiveOverridden: true
+  }))
 }));

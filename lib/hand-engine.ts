@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { VIEWER_CONFIG } from './config';
+import { useViewerStore } from '../store/useViewerStore';
 
 // 1. [떨림 제거 핵심] 1€ Filter (One-Euro Filter)
 export class OneEuroFilter1D {
@@ -415,6 +416,8 @@ export class HandEngine {
 
   // 시점 상태 (true: 거울 모드, false: Y축 180도 회전된 1인칭 시점)
   public isMirror = true;
+  // 사용자가 'P' 키로 명시적으로 변경한 시점 상태 (null이면 설정 파일 기본값 사용)
+  public userPerspectiveOverride: boolean | null = null;
 
   public glbHands: Record<'Left' | 'Right', HandJointData> = {
     Left: this.createHandState(1),
@@ -470,13 +473,18 @@ export class HandEngine {
     this.scene = scene;
     this.camera = camera;
 
-    // 시점 설정 반영 (perspective: true/on -> isMirror = false)
-    const style = VIEWER_CONFIG.visuals?.holo_hand || {};
-    const pVal: any = style.perspective;
-    if (pVal === true || pVal === 'on' || pVal === 'true') {
-      this.isMirror = false;
+    // 시점 설정 반영: 사용자가 이미 오버라이드한 경우 해당 값 유지, 아닐 때만 초깃값 적용
+    const store = useViewerStore.getState();
+    if (store.isPerspectiveOverridden || this.userPerspectiveOverride !== null) {
+      const activePerspective = this.userPerspectiveOverride !== null ? this.userPerspectiveOverride : store.isPerspective;
+      this.isMirror = !activePerspective;
+      this.userPerspectiveOverride = activePerspective;
     } else {
-      this.isMirror = true;
+      const style = VIEWER_CONFIG.visuals?.holo_hand || {};
+      const pVal: any = style.perspective;
+      const initialPerspective = (pVal === true || pVal === 'on' || pVal === 'true');
+      this.isMirror = !initialPerspective;
+      store.setPerspective(initialPerspective, false);
     }
 
     if (!this.keydownBound && typeof window !== 'undefined') {
@@ -495,12 +503,22 @@ export class HandEngine {
 
   public togglePerspective() {
     this.isMirror = !this.isMirror;
+    const currentPerspective = !this.isMirror;
+    this.userPerspectiveOverride = currentPerspective;
+    useViewerStore.getState().setPerspective(currentPerspective, true);
     this.resetFilterState();
     console.log(`[HandEngine] 시점 모드 전환: ${this.isMirror ? '거울 모드 (Mirror)' : '1인칭 시점 (Perspective)'}`);
   }
 
-  public setPerspective(enabled: boolean) {
+  public setPerspective(enabled: boolean, isUserOverride = true) {
+    if (this.userPerspectiveOverride !== null && !isUserOverride) {
+      return;
+    }
     this.isMirror = !enabled;
+    if (isUserOverride) {
+      this.userPerspectiveOverride = enabled;
+    }
+    useViewerStore.getState().setPerspective(enabled, isUserOverride);
     this.resetFilterState();
   }
 
@@ -519,9 +537,13 @@ export class HandEngine {
     const coreAlpha = style.coreAlpha ?? 0.0;
     const rimAlpha = style.rimAlpha ?? 1.0;
 
-    if (style.perspective !== undefined) {
+    // 사용자가 'P' 키로 변경한 적이 없는 경우에만 설정 파일(HD_catalog.json)의 기본값 적용
+    const store = useViewerStore.getState();
+    if (!store.isPerspectiveOverridden && this.userPerspectiveOverride === null && style.perspective !== undefined) {
       const pVal: any = style.perspective;
-      this.isMirror = !(pVal === true || pVal === 'on' || pVal === 'true');
+      const isPerspective = (pVal === true || pVal === 'on' || pVal === 'true');
+      this.isMirror = !isPerspective;
+      store.setPerspective(isPerspective, false);
       this.resetFilterState();
     }
 

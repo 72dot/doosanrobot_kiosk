@@ -48,11 +48,8 @@ export class AppController {
         store.setLoading(true);
 
         try {
-            await this.runLoadingStep("MediaPipe", 30, (cb) => mediaPipeEngine.load(cb));
-            await this.runLoadingStep("ThreeJS", 40, async (cb) => {
-                for (let i = 0; i <= 100; i += 10) { cb(i); await new Promise(r => setTimeout(r, 30)); }
-            });
-            await this.runLoadingStep("3D Environment", 70, (cb) => threeEngine.loadEnvAssets(cb));
+            await this.runLoadingStep("TaskVision", 45, (cb) => mediaPipeEngine.load(cb));
+            await this.runLoadingStep("Environment", 75, (cb) => threeEngine.loadEnvAssets(cb));
             await this.runLoadingStep("Products", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
 
             store.setAppState('MENU');

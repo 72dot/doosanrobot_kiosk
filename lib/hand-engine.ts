@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { getDracoLoader } from './draco-loader';
 import { VIEWER_CONFIG } from './config';
 import { useViewerStore } from '../store/useViewerStore';
 
@@ -413,7 +414,7 @@ function solveChainFABRIK(
 export class HandEngine {
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
-  private gltfLoader = new GLTFLoader();
+  private gltfLoader = new GLTFLoader().setDRACOLoader(getDracoLoader());
 
   // 시점 상태 (true: 거울 모드, false: Y축 180도 회전된 1인칭 시점)
   public isMirror = true;

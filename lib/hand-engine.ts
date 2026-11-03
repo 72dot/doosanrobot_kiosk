@@ -211,8 +211,9 @@ function prepareSmoothGeometryAndWristFade(geometry: THREE.BufferGeometry, bp: R
   }
 
   // sMin(손목 끝 절단면: opacity 0%) -> fadeEnd(손바닥 아랫부분 끝: opacity 100%)
-  const fadeStart = sMin + palmLen * 0.02;
-  const fadeEnd = sMin + palmLen * 0.58;
+  // 절단면(sMin)보다 앞선 지점(14%)부터 0%로 시작하여 모델 절단면 완전 은폐
+  const fadeStart = sMin + palmLen * 0.14;
+  const fadeEnd = sMin + palmLen * 0.65;
   const fadeSpan = Math.max(1e-5, fadeEnd - fadeStart);
 
   const wristFadeArray = new Float32Array(posAttr.count);
@@ -299,7 +300,7 @@ function createFresnelSkinMaterial(config: any): THREE.ShaderMaterial {
       varying vec3 vViewDir;
 
       void main() {
-        if (vWristFade <= 0.001) discard;
+        if (vWristFade <= 0.02) discard;
 
         vec3 N = normalize(vNormal);
         vec3 V = normalize(vViewDir);

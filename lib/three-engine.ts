@@ -79,8 +79,19 @@ class ThreeEngine {
   animationId: number | null = null;
   resizeHandler: () => void;
 
+  updateBackgroundColorFromCSS() {
+    if (typeof window === 'undefined') return;
+    const bgHex = getComputedStyle(document.documentElement).getPropertyValue('--color3').trim();
+    if (bgHex) {
+      this.scene.background = new THREE.Color(bgHex);
+    }
+  }
+
   constructor() {
-    this.scene.background = new THREE.Color(0xf5f5f7);
+    const defaultBg = typeof window !== 'undefined'
+      ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#e4e4ea')
+      : '#e4e4ea';
+    this.scene.background = new THREE.Color(defaultBg);
     this.scene.add(this.modelGroup);
     this.scene.add(this.menuGroup);
 
@@ -107,6 +118,8 @@ class ThreeEngine {
 
   init(container: HTMLElement, handContainer?: HTMLElement | null) {
     if (this.renderer) return;
+
+    this.updateBackgroundColorFromCSS();
 
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
@@ -276,7 +289,7 @@ class ThreeEngine {
       };
       img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 0.2)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
 
-      const glassParams = { color: 0xecf0f6, metalness: 0.1, roughness: 0.0, transmission: 1.0, thickness: 0.5, ior: 1.5, dispersion: 2.0, envMapIntensity: 0.0, transparent: true, side: THREE.DoubleSide };
+      const glassParams = { color: 0xf2f6fc, metalness: 0.1, roughness: 0.0, transmission: 1.0, thickness: 0.8, ior: 1.5, dispersion: 2.0, envMapIntensity: 1.0, transparent: true, side: THREE.DoubleSide };
       const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);

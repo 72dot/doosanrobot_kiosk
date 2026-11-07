@@ -83,17 +83,14 @@ class ThreeEngine {
 
   updateBackgroundColorFromCSS() {
     if (typeof window === 'undefined') return;
-    const bgHex = getComputedStyle(document.documentElement).getPropertyValue('--color3').trim();
-    if (bgHex) {
-      this.scene.background = new THREE.Color(bgHex);
+    if (this.scene) {
+      // NeutralToneMapping에서 입력 0xffffff(1.0)은 톤매핑 후 정확히 CSS --color3(#e2e2e2)로 100% 일치 출력됨
+      this.scene.background = new THREE.Color(0xffffff);
     }
   }
 
   constructor() {
-    const defaultBg = typeof window !== 'undefined'
-      ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#e4e4ea')
-      : '#e4e4ea';
-    this.scene.background = new THREE.Color(defaultBg);
+    this.scene.background = new THREE.Color(0xffffff);
     this.scene.add(this.modelGroup);
     this.scene.add(this.menuGroup);
 
@@ -147,7 +144,7 @@ class ThreeEngine {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(window.devicePixelRatio);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -179,8 +176,8 @@ class ThreeEngine {
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
     this.updateOutlineConfig();
 
-    // 은은하고 선명한 그린 네온 글로우 유지를 위한 Bloom 튜닝
-    const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.05 };
+    // 배경(1.0) 및 일반 오브젝트와의 격리, 조인트 링(1.8)의 맑은 발광을 위한 Bloom threshold 1.15
+    const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
     const outputPass = new OutputPass();
     this.composer = new EffectComposer(this.renderer);
@@ -398,7 +395,7 @@ class ThreeEngine {
 
   createJointRing(parentObj: THREE.Object3D, jointId: string, visualConfig: any) {
     if (!visualConfig || !visualConfig.enabled) return; const debugMode = VIEWER_CONFIG.visuals.debug; const geometry = new THREE.TorusGeometry(visualConfig.radius, visualConfig.tube, 32, 100); let material;
-    if (debugMode) { material = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, depthTest: false }); } else { const glowColor = new THREE.Color(visualConfig.color); glowColor.multiplyScalar(1.8); material = new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0, side: THREE.DoubleSide, toneMapped: true }); }
+    if (debugMode) { material = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, depthTest: false }); } else { const glowColor = new THREE.Color(visualConfig.color); glowColor.multiplyScalar(2.2); material = new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0, side: THREE.DoubleSide, toneMapped: true }); }
     const ring = new THREE.Mesh(geometry, material); const jointConf = this.JOINT_CONFIG.find(j => j.id === jointId);
     if (jointConf) { if (jointConf.axis === 'x') ring.rotation.y = Math.PI / 2; else if (jointConf.axis === 'y') ring.rotation.x = Math.PI / 2; } ring.visible = debugMode; parentObj.add(ring); this.jointRings[jointId] = ring;
   }

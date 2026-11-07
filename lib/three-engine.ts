@@ -17,6 +17,20 @@ import { handEngine } from './hand-engine';
 const toRad = (deg: number) => deg * (Math.PI / 180);
 const toDeg = (rad: number) => rad * (180 / Math.PI);
 
+function hexToSRGBVector(hex: string): THREE.Vector3 {
+  const cleanHex = hex.replace('#', '').trim();
+  if (cleanHex.length === 3) {
+    const r = parseInt(cleanHex[0] + cleanHex[0], 16) / 255;
+    const g = parseInt(cleanHex[1] + cleanHex[1], 16) / 255;
+    const b = parseInt(cleanHex[2] + cleanHex[2], 16) / 255;
+    return new THREE.Vector3(r, g, b);
+  }
+  const r = parseInt(cleanHex.substring(0, 2) || 'ff', 16) / 255;
+  const g = parseInt(cleanHex.substring(2, 4) || 'ff', 16) / 255;
+  const b = parseInt(cleanHex.substring(4, 6) || 'ff', 16) / 255;
+  return new THREE.Vector3(r, g, b);
+}
+
 class ThreeEngine {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000); // aspect updated on resize
@@ -26,6 +40,7 @@ class ThreeEngine {
   bloomPass!: UnrealBloomPass;
   outlinePass!: OutlinePass;
   gtaoPass!: GTAOPass;
+  outputPass!: OutputPass;
 
   menuGroup = new THREE.Group();
   modelGroup = new THREE.Group();
@@ -83,14 +98,15 @@ class ThreeEngine {
 
   updateBackgroundColorFromCSS() {
     if (typeof window === 'undefined') return;
-    if (this.scene) {
-      // NeutralToneMapping에서 입력 0xffffff(1.0)은 톤매핑 후 정확히 CSS --color3(#e2e2e2)로 100% 일치 출력됨
-      this.scene.background = new THREE.Color(0xffffff);
+    const rawHex = getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff';
+    const srgbVec = hexToSRGBVector(rawHex);
+    if (this.outputPass?.material?.uniforms?.uBgColor) {
+      this.outputPass.material.uniforms.uBgColor.value.copy(srgbVec);
     }
   }
 
   constructor() {
-    this.scene.background = new THREE.Color(0xffffff);
+    this.scene.background = null;
     this.scene.add(this.modelGroup);
     this.scene.add(this.menuGroup);
 
@@ -98,7 +114,7 @@ class ThreeEngine {
     this.camera.layers.enable(1);
     this.menuRaycaster.layers.set(1);
 
-    // 조명 설정 (3점 조명 및 고해상도 타이트 섀도우)
+    // 조명 설정 (3점 조명 및 4K 고해상도 안티앨리어싱 섀도우)
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.15);
     this.scene.add(ambientLight);
 
@@ -106,10 +122,10 @@ class ThreeEngine {
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.8);
     keyLight.position.set(6, 8, 6);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 2048;
-    keyLight.shadow.mapSize.height = 2048;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
+    keyLight.shadow.mapSize.width = 4096;
+    keyLight.shadow.mapSize.height = 4096;
+    keyLight.shadow.bias = -0.00005;
+    keyLight.shadow.normalBias = 0.035;
     keyLight.shadow.camera.near = 0.5;
     keyLight.shadow.camera.far = 20;
     keyLight.shadow.camera.left = -3.5;
@@ -146,6 +162,7 @@ class ThreeEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
+    this.renderer.setClearColor(0x000000, 0.0); // 배경 알파를 0.0으로 클리어
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -160,32 +177,61 @@ class ThreeEngine {
     }
 
     const renderScene = new RenderPass(this.scene, this.camera);
+    renderScene.clearAlpha = 0.0;
 
-    // 관절 틈새 및 오목한 구조의 깊은 음영을 위한 GTAOPass (외곽선 림 아티팩트 방지를 위해 소프트 튜닝)
+    // 관절 틈새 및 오목한 구조의 깊은 음영을 위한 GTAOPass (32 샘플링으로 디더링 노이즈 뭉개짐 제거)
     this.gtaoPass = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
-    this.gtaoPass.blendIntensity = 0.4;
+    this.gtaoPass.blendIntensity = 0.3;
     this.gtaoPass.updateGtaoMaterial({
-      radius: 0.15,
+      radius: 0.12,
       distanceExponent: 1.5,
-      thickness: 0.3,
+      thickness: 0.25,
       scale: 1.0,
-      samples: 16
+      samples: 32
     });
 
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
     this.updateOutlineConfig();
 
-    // 배경(1.0) 및 일반 오브젝트와의 격리, 조인트 링(1.8)의 맑은 발광을 위한 Bloom threshold 1.15
+    // 배경과 격리된 조인트 링(발광 배수 2.2)의 선명한 블룸 효과
     const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
-    const outputPass = new OutputPass();
+    if (this.bloomPass.blendMaterial) {
+      // 조인트 링 등의 발광 RGB는 가산하고, 배경 알파(0.0)는 보존하여 OutputPass에서 합성 가능하게 함
+      this.bloomPass.blendMaterial.blending = THREE.CustomBlending;
+      this.bloomPass.blendMaterial.blendEquation = THREE.AddEquation;
+      this.bloomPass.blendMaterial.blendSrc = THREE.OneFactor;
+      this.bloomPass.blendMaterial.blendDst = THREE.OneFactor;
+      this.bloomPass.blendMaterial.blendSrcAlpha = THREE.ZeroFactor;
+      this.bloomPass.blendMaterial.blendDstAlpha = THREE.OneFactor;
+    }
+
+    // OutputPass: 알파 채널 마스킹을 통해 CSS --color3 배경을 오차 없이 100% 합성
+    this.outputPass = new OutputPass();
+    const rawBgHex = typeof window !== 'undefined'
+      ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
+      : '#ffffff';
+    const initialBg = hexToSRGBVector(rawBgHex);
+
+    this.outputPass.material.uniforms['uBgColor'] = { value: initialBg };
+    this.outputPass.material.fragmentShader = this.outputPass.material.fragmentShader
+      .replace(
+        'uniform sampler2D tDiffuse;',
+        'uniform sampler2D tDiffuse;\nuniform vec3 uBgColor;'
+      )
+      .replace(
+        /#endif\s*}/,
+        `#endif\n\t\t\tgl_FragColor.rgb = mix( uBgColor, gl_FragColor.rgb, gl_FragColor.a );\n\t\t\tgl_FragColor.a = 1.0;\n\t\t}`
+      );
+    this.outputPass.material.needsUpdate = true;
+
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(renderScene);
     this.composer.addPass(this.gtaoPass);
     this.composer.addPass(this.outlinePass);
     this.composer.addPass(this.bloomPass);
-    this.composer.addPass(outputPass);
+    this.composer.addPass(this.outputPass);
 
     window.addEventListener('resize', this.resizeHandler);
 
@@ -203,6 +249,9 @@ class ThreeEngine {
     this.renderer?.dispose();
     this.handRenderer?.dispose();
     this.gtaoPass?.dispose();
+    this.outlinePass?.dispose();
+    this.bloomPass?.dispose();
+    this.outputPass?.dispose();
     this.composer?.dispose();
     handEngine.dispose();
   }
@@ -325,7 +374,7 @@ class ThreeEngine {
       };
       img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 0.2)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
 
-      const glassParams = { color: 0xf2f6fc, metalness: 0.1, roughness: 0.0, transmission: 1.0, thickness: 0.8, ior: 1.5, dispersion: 2.0, envMapIntensity: 1.0, transparent: true, side: THREE.DoubleSide };
+      const glassParams = { color: 0xffffff, metalness: 0.1, roughness: 0.05, transmission: 0.7, thickness: 0.3, ior: 1.5, dispersion: 2.0, envMapIntensity: 1.0, clearcoat: 0.5, clearcoatRoughness: 0.1, transparent: true, side: THREE.DoubleSide };
       const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
@@ -347,7 +396,7 @@ class ThreeEngine {
       new HDRLoader().setPath(VIEWER_CONFIG.envPath).load(VIEWER_CONFIG.envFile, (env) => {
         env.mapping = THREE.EquirectangularReflectionMapping;
         this.scene.environment = env;
-        // 환경광(IBL) 과다로 인해 섀도우가 씻겨나가지 않도록 강도 제어 (기본 1.0 -> 0.3)
+        // 환경광(IBL) 과다로 인해 섀도우가 씻겨나가지 않도록 강도 제어 (0.3)
         (this.scene as any).environmentIntensity = 0.3;
         onProgress(100);
         resolve();

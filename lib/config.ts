@@ -10,12 +10,12 @@ export const VIEWER_CONFIG = {
   visuals: {
     debug: false,
     base_plate: { enabled: true, target: "base_joint", radius: 1.0, color_inner: [0, 0, 0, 0.5], color_outer:[0, 0, 0, 0] },
-    joint_rings: { enabled: true, color: "#00e600", radius: 0.35, tube: 0.02, opacity: 1.0 },
+    joint_rings: { enabled: true, color: "#00ad1d", radius: 0.35, tube: 0.02, opacity: 1.0 },
     mediapipe: {
-      connectors: { color: "#00a141", lineWidth: 4 },
+      connectors: { color: "#00ad1d", lineWidth: 4 },
       landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }
     },
-    menu_glow: { color: "#00a141", intensity: 10.0 },
+    menu_glow: { color: "#00ad1d", intensity: 2.0 },
     holo_hand: {
       coreColor: "#37c400",
       rimColor: "#7bff47",
@@ -31,11 +31,11 @@ export const VIEWER_CONFIG = {
       tint_alpha: 0.3
     },
     outline: {
-      edgeStrength: 10.0,
-      edgeGlow: 1.0,
-      edgeThickness: 4.0,
+      edgeStrength: 4.0,
+      edgeGlow: 0.3,
+      edgeThickness: 2.5,
       pulsePeriod: 1.5,
-      visibleEdgeColor: "#5cff77",
+      visibleEdgeColor: "#00ad1d",
       hiddenEdgeColor: "#030704"
     }
   }

@@ -251,6 +251,21 @@ class ThreeEngine {
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
     this.updateOutlineConfig();
 
+    // [방식 2 (핵심)] OutlinePass overlayMaterial 블렌딩을 NormalBlending으로 전환하여 투명도 오버레이 정상화
+    this.outlinePass.overlayMaterial.blending = THREE.NormalBlending;
+    // [방식 1 (안전 옵션)] 불필요한 패턴 텍스처 연산 차단
+    this.outlinePass.usePatternTexture = false;
+
+    // [은면 차단] 가려진 은면 아웃라인은 완전히 끄고 알파(d)까지 0으로 차단하여 검은 마스크 생성 방지
+    this.outlinePass.edgeDetectionMaterial.fragmentShader = this.outlinePass.edgeDetectionMaterial.fragmentShader.replace(
+      'gl_FragColor = vec4(edgeColor, 1.0) * vec4(d);',
+      `
+      float isVisible = (1.0 - visibilityFactor > 0.001) ? 1.0 : 0.0;
+      gl_FragColor = vec4(edgeColor, 1.0) * vec4(d * isVisible);
+      `
+    );
+    this.outlinePass.edgeDetectionMaterial.needsUpdate = true;
+
     // 배경과 격리된 조인트 링(발광 배수 2.2)의 선명한 블룸 효과
     const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
@@ -265,6 +280,7 @@ class ThreeEngine {
     }
 
     // OutputPass: 알파 채널 마스킹을 통해 CSS --color3 배경을 오차 없이 100% 합성
+    // 메뉴모드는 기존 감마 합성 로직 100% 보존, 뷰어모드는 선형 공간(Linear)에서 무결점 배경 합성 후 sRGB 변환
     this.outputPass = new OutputPass();
     const rawBgHex = typeof window !== 'undefined'
       ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
@@ -272,14 +288,19 @@ class ThreeEngine {
     const initialBg = hexToSRGBVector(rawBgHex);
 
     this.outputPass.material.uniforms['uBgColor'] = { value: initialBg };
+    this.outputPass.material.uniforms['uIsViewerMode'] = { value: 0.0 };
     this.outputPass.material.fragmentShader = this.outputPass.material.fragmentShader
       .replace(
         'uniform sampler2D tDiffuse;',
-        'uniform sampler2D tDiffuse;\nuniform vec3 uBgColor;'
+        'uniform sampler2D tDiffuse;\nuniform vec3 uBgColor;\nuniform float uIsViewerMode;'
+      )
+      .replace(
+        '#ifdef SRGB_TRANSFER',
+        'if ( uIsViewerMode > 0.5 ) {\n\t\t\t\tgl_FragColor.rgb = mix( vec3( 1.0 ), gl_FragColor.rgb, clamp( gl_FragColor.a, 0.0, 1.0 ) );\n\t\t\t}\n\n\t\t\t#ifdef SRGB_TRANSFER'
       )
       .replace(
         /#endif\s*}/,
-        `#endif\n\t\t\tgl_FragColor.rgb = mix( uBgColor, gl_FragColor.rgb, gl_FragColor.a );\n\t\t\tgl_FragColor.a = 1.0;\n\t\t}`
+        '#endif\n\t\t\tif ( uIsViewerMode <= 0.5 ) {\n\t\t\t\tgl_FragColor.rgb = mix( uBgColor, gl_FragColor.rgb, gl_FragColor.a );\n\t\t\t}\n\t\t\tgl_FragColor.a = 1.0;\n\t\t}'
       );
     this.outputPass.material.needsUpdate = true;
 
@@ -610,11 +631,14 @@ class ThreeEngine {
 
     const state = useViewerStore.getState();
 
-    // 모드(MENU vs VIEWER)에 따른 전용 조명 그룹 자동 전환
+    // 모드(MENU vs VIEWER)에 따른 전용 조명 그룹 및 OutputPass 모드 자동 동기화
     const isMenu = state.appState === 'MENU';
     if (this.menuLightGroup.visible !== isMenu) {
       this.menuLightGroup.visible = isMenu;
       this.viewerLightGroup.visible = !isMenu;
+    }
+    if (this.outputPass?.material?.uniforms?.uIsViewerMode) {
+      this.outputPass.material.uniforms.uIsViewerMode.value = isMenu ? 0.0 : 1.0;
     }
 
     if (state.appState === 'MENU') {

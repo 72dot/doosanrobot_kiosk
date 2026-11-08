@@ -7,6 +7,14 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import {
+  EffectComposer as PPComposer,
+  RenderPass as PPRenderPass,
+  EffectPass as PPEffectPass,
+  OutlineEffect as PPOutlineEffect,
+  BlendFunction,
+  KernelSize
+} from 'postprocessing';
 import gsap from 'gsap';
 import { getDracoLoader } from './draco-loader';
 import { VIEWER_CONFIG, ASSETS_BASE_URL } from './config';
@@ -36,7 +44,11 @@ class ThreeEngine {
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000); // aspect updated on resize
   renderer!: THREE.WebGLRenderer;
   handRenderer: THREE.WebGLRenderer | null = null;
-  composer!: EffectComposer;
+  menuComposer!: EffectComposer;
+  viewerComposer!: PPComposer;
+  viewerOutlineEffect!: PPOutlineEffect;
+  get composer() { return this.menuComposer; }
+  set composer(val: EffectComposer) { this.menuComposer = val; }
   bloomPass!: UnrealBloomPass;
   outlinePass!: OutlinePass;
   gtaoPass!: GTAOPass;
@@ -213,9 +225,15 @@ class ThreeEngine {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    this.renderer = new THREE.WebGLRenderer({
+      powerPreference: 'high-performance',
+      antialias: false,
+      stencil: false,
+      depth: true,
+      alpha: true // 투명 배경 지원
+    });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.setPixelRatio(window.devicePixelRatio);
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
@@ -233,6 +251,9 @@ class ThreeEngine {
       handContainer.appendChild(this.handRenderer.domElement);
     }
 
+    // ====================================================
+    // [1] 메뉴 모드 전용 순정 Three.js 파이프라인 (크리스탈 글래스 광학 100% 보존)
+    // ====================================================
     const renderScene = new RenderPass(this.scene, this.camera);
     renderScene.clearAlpha = 0.0;
 
@@ -249,19 +270,6 @@ class ThreeEngine {
     });
 
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
-    this.updateOutlineConfig();
-
-    // [1단계] Premultiplied Alpha 오버레이 블렌딩: 알파 중복 곱셈 없이 순정 가우시안 감쇄를 보존하여 전면/은면 두께 대비 완벽 구현
-    this.outlinePass.overlayMaterial.blending = THREE.CustomBlending;
-    this.outlinePass.overlayMaterial.blendEquation = THREE.AddEquation;
-    this.outlinePass.overlayMaterial.blendSrc = THREE.OneFactor;
-    this.outlinePass.overlayMaterial.blendDst = THREE.OneMinusSrcAlphaFactor;
-    this.outlinePass.overlayMaterial.blendEquationAlpha = THREE.AddEquation;
-    this.outlinePass.overlayMaterial.blendSrcAlpha = THREE.OneFactor;
-    this.outlinePass.overlayMaterial.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
-
-    // [방식 1 (안전 옵션)] 불필요한 패턴 텍스처 연산 차단
-    this.outlinePass.usePatternTexture = false;
 
     // 배경과 격리된 조인트 링(발광 배수 2.2)의 선명한 블룸 효과
     const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
@@ -277,7 +285,6 @@ class ThreeEngine {
     }
 
     // OutputPass: 알파 채널 마스킹을 통해 CSS --color3 배경을 오차 없이 100% 합성
-    // 메뉴모드는 기존 감마 합성 로직 100% 보존, 뷰어모드는 선형 공간(Linear)에서 무결점 배경 합성 후 sRGB 변환
     this.outputPass = new OutputPass();
     const rawBgHex = typeof window !== 'undefined'
       ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
@@ -301,12 +308,36 @@ class ThreeEngine {
       );
     this.outputPass.material.needsUpdate = true;
 
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.addPass(renderScene);
-    this.composer.addPass(this.gtaoPass);
-    this.composer.addPass(this.bloomPass);
-    this.composer.addPass(this.outlinePass);
-    this.composer.addPass(this.outputPass);
+    this.menuComposer = new EffectComposer(this.renderer);
+    this.menuComposer.addPass(renderScene);
+    this.menuComposer.addPass(this.gtaoPass);
+    this.menuComposer.addPass(this.bloomPass);
+    this.menuComposer.addPass(this.outputPass);
+
+    // ====================================================
+    // [2] 뷰어 모드 전용 pmndrs/postprocessing 파이프라인 (다크 프린징 원천 박멸 및 가려진 은면 투과)
+    // ====================================================
+    this.viewerComposer = new PPComposer(this.renderer, {
+      frameBufferType: THREE.HalfFloatType,
+      multisampling: 4
+    });
+    const viewerRenderPass = new PPRenderPass(this.scene, this.camera);
+    this.viewerComposer.addPass(viewerRenderPass);
+
+    const outlineConf = VIEWER_CONFIG.visuals.outline;
+    this.viewerOutlineEffect = new PPOutlineEffect(this.scene, this.camera, {
+      blendFunction: BlendFunction.ALPHA, // 투명 배경에서 검은 번짐 방지 및 선명한 알파 합성
+      edgeStrength: Number(outlineConf?.edgeStrength ?? 3.0),
+      pulseSpeed: 0.0,
+      visibleEdgeColor: new THREE.Color(outlineConf?.visibleEdgeColor || '#00a141').getHex(),
+      hiddenEdgeColor: new THREE.Color(outlineConf?.hiddenEdgeColor || '#006529').getHex(),
+      kernelSize: KernelSize.MEDIUM,
+      blur: true,
+      xRay: true // 가려진 은면 외곽선 투과 표시
+    });
+    const viewerEffectPass = new PPEffectPass(this.camera, this.viewerOutlineEffect);
+    this.viewerComposer.addPass(viewerEffectPass);
+    this.updateOutlineConfig();
 
     window.addEventListener('resize', this.resizeHandler);
 
@@ -327,7 +358,9 @@ class ThreeEngine {
     this.outlinePass?.dispose();
     this.bloomPass?.dispose();
     this.outputPass?.dispose();
-    this.composer?.dispose();
+    this.menuComposer?.dispose();
+    this.viewerComposer?.dispose();
+    this.viewerOutlineEffect?.dispose();
     handEngine.dispose();
   }
 
@@ -340,21 +373,30 @@ class ThreeEngine {
 
     this.renderer?.setSize(window.innerWidth, window.innerHeight);
     this.handRenderer?.setSize(window.innerWidth, window.innerHeight);
-    this.composer?.setSize(window.innerWidth, window.innerHeight);
+    this.menuComposer?.setSize(window.innerWidth, window.innerHeight);
+    this.viewerComposer?.setSize(window.innerWidth, window.innerHeight);
     this.gtaoPass?.setSize(window.innerWidth, window.innerHeight);
-    this.outlinePass?.setSize(window.innerWidth, window.innerHeight);
   }
 
   updateOutlineConfig(config?: any) {
-    if (!this.outlinePass) return;
     const conf = config || VIEWER_CONFIG.visuals.outline;
     if (!conf) return;
-    if (conf.edgeStrength !== undefined) this.outlinePass.edgeStrength = Number(conf.edgeStrength);
-    if (conf.edgeGlow !== undefined) this.outlinePass.edgeGlow = Number(conf.edgeGlow);
-    if (conf.edgeThickness !== undefined) this.outlinePass.edgeThickness = Number(conf.edgeThickness);
-    if (conf.pulsePeriod !== undefined) this.outlinePass.pulsePeriod = Number(conf.pulsePeriod);
-    if (conf.visibleEdgeColor) this.outlinePass.visibleEdgeColor.set(conf.visibleEdgeColor);
-    if (conf.hiddenEdgeColor) this.outlinePass.hiddenEdgeColor.set(conf.hiddenEdgeColor);
+    if (this.viewerOutlineEffect) {
+      if (conf.edgeStrength !== undefined) this.viewerOutlineEffect.edgeStrength = Number(conf.edgeStrength);
+      if (conf.visibleEdgeColor) this.viewerOutlineEffect.visibleEdgeColor.set(conf.visibleEdgeColor);
+      if (conf.hiddenEdgeColor) this.viewerOutlineEffect.hiddenEdgeColor.set(conf.hiddenEdgeColor);
+      if (conf.pulsePeriod !== undefined) {
+        this.viewerOutlineEffect.pulseSpeed = Number(conf.pulsePeriod) > 0 ? (1.0 / Number(conf.pulsePeriod)) : 0.0;
+      }
+    }
+    if (this.outlinePass) {
+      if (conf.edgeStrength !== undefined) this.outlinePass.edgeStrength = Number(conf.edgeStrength);
+      if (conf.edgeGlow !== undefined) this.outlinePass.edgeGlow = Number(conf.edgeGlow);
+      if (conf.edgeThickness !== undefined) this.outlinePass.edgeThickness = Number(conf.edgeThickness);
+      if (conf.pulsePeriod !== undefined) this.outlinePass.pulsePeriod = Number(conf.pulsePeriod);
+      if (conf.visibleEdgeColor) this.outlinePass.visibleEdgeColor.set(conf.visibleEdgeColor);
+      if (conf.hiddenEdgeColor) this.outlinePass.hiddenEdgeColor.set(conf.hiddenEdgeColor);
+    }
   }
 
   async loadCatalogData(onProgress: (p: number) => void) {
@@ -658,7 +700,21 @@ class ThreeEngine {
     this.updateSelectionFades(delta);
     this.updateMenuGlowAnimations();
 
-    if (this.composer) this.composer.render(); else this.renderer?.render(this.scene, this.camera);
+    if (state.appState === 'MENU') {
+      if (this.menuComposer) {
+        this.menuComposer.render();
+      } else {
+        this.renderer?.render(this.scene, this.camera);
+      }
+    } else {
+      if (this.viewerComposer) {
+        this.viewerComposer.render(delta);
+      } else if (this.menuComposer) {
+        this.menuComposer.render();
+      } else {
+        this.renderer?.render(this.scene, this.camera);
+      }
+    }
 
     if (this.handRenderer && this.handScene && this.handCamera) {
       this.handRenderer.render(this.handScene, this.handCamera);
@@ -822,21 +878,39 @@ class ThreeEngine {
     if (hitMesh) {
       if (this.selectedMesh !== hitMesh) {
         if (this.selectedMesh) this.registerFade(this.selectedMesh, 0);
-        this.selectedMesh = hitMesh; this.registerFade(this.selectedMesh, 1);
+        this.selectedMesh = hitMesh;
+        this.registerFade(this.selectedMesh, 1);
+
+        // 뷰어 모드 전용 pmndrs OutlineEffect 선택 등록 (Layers 기반이므로 단일 부품만 깨끗하게 격리)
+        if (this.viewerOutlineEffect) {
+          this.viewerOutlineEffect.selection.clear();
+          const meshes: THREE.Mesh[] = [];
+          if (hitMesh.isMesh) {
+            meshes.push(hitMesh);
+          } else {
+            hitMesh.traverse((child: any) => {
+              if (child.isMesh) meshes.push(child);
+            });
+          }
+          this.viewerOutlineEffect.selection.set(meshes.length > 0 ? meshes : [hitMesh]);
+        }
+
+        // 레거시 OutlinePass 호환 유지
         if (this.outlinePass) {
-          // 하위 자식 노드로 traverse가 전파되어 로봇 전체가 아웃라인 처리되는 것을 방지하고, 오직 선택된 단일 메쉬만 격리 전달
           const isolatedTarget = Object.create(hitMesh);
           isolatedTarget.traverse = function(callback: (obj: THREE.Object3D) => void) {
             callback(hitMesh);
           };
           this.outlinePass.selectedObjects = [isolatedTarget];
         }
+
         store.setSelectedPart(hitMesh.name.replace(/_/g, ' ').toUpperCase());
       }
     } else {
       if (this.selectedMesh) {
         this.registerFade(this.selectedMesh, 0);
         this.selectedMesh = null;
+        if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
         if (this.outlinePass) this.outlinePass.selectedObjects = [];
         store.setSelectedPart("Ready");
       }
@@ -919,6 +993,7 @@ class ThreeEngine {
       this.modelGroup.remove(child);
     }
     this.JOINT_CONFIG = []; this.selectableNodeNames = []; this.selectedMesh = null; this.selectionFades.clear();
+    if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
     if (this.outlinePass) this.outlinePass.selectedObjects = [];
     if (this.mixer) { this.mixer.stopAllAction(); this.mixer = null; }
     for (let key in this.loadedJoints) delete this.loadedJoints[key];

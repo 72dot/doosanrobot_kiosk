@@ -327,11 +327,11 @@ class ThreeEngine {
     const outlineConf = VIEWER_CONFIG.visuals.outline;
     this.viewerOutlineEffect = new PPOutlineEffect(this.scene, this.camera, {
       blendFunction: BlendFunction.ALPHA, // 투명 배경에서 검은 번짐 방지 및 선명한 알파 합성
-      edgeStrength: Number(outlineConf?.edgeStrength ?? 3.0),
+      edgeStrength: Number(outlineConf?.edgeStrength ?? 5.0),
       pulseSpeed: 0.0,
       visibleEdgeColor: new THREE.Color(outlineConf?.visibleEdgeColor || '#00a141').getHex(),
       hiddenEdgeColor: new THREE.Color(outlineConf?.hiddenEdgeColor || '#006529').getHex(),
-      kernelSize: KernelSize.MEDIUM,
+      kernelSize: KernelSize.VERY_LARGE, // VERY_LARGE: 넓고 부드러운 글로우 (VERY_SMALL=0 ~ HUGE=5)
       blur: true,
       xRay: true // 가려진 은면 외곽선 투과 표시
     });
@@ -707,6 +707,15 @@ class ThreeEngine {
         this.renderer?.render(this.scene, this.camera);
       }
     } else {
+      // 줌 비율에 따라 아웃라인 edgeStrength를 비례 스케일링
+      // (줌인 시 모델이 커지면 아웃라인도 비례하여 두꺼워지도록)
+      if (this.viewerOutlineEffect && this.selectedMesh) {
+        const baseStrength = Number(VIEWER_CONFIG.visuals.outline?.edgeStrength ?? 5.0);
+        const zoomFactor = this.currentZoomPercent / 100;
+        // 너무 얇거나 두꺼워지지 않도록 0.3x ~ 3.0x 범위로 클램프
+        const clampedFactor = Math.max(0.3, Math.min(3.0, zoomFactor));
+        this.viewerOutlineEffect.edgeStrength = baseStrength * clampedFactor;
+      }
       if (this.viewerComposer) {
         this.viewerComposer.render(delta);
       } else if (this.menuComposer) {

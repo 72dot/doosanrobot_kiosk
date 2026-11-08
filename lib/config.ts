@@ -31,9 +31,7 @@ export const VIEWER_CONFIG = {
       tint_alpha: 0.3
     },
     outline: {
-      edgeStrength: 3.0,
-      edgeGlow: 0.0,
-      edgeThickness: 1.0,
+      edgeStrength: 5.0,
       pulsePeriod: 2.0,
       visibleEdgeColor: "#00a141",
       hiddenEdgeColor: "#006529"

@@ -44,6 +44,8 @@ class ThreeEngine {
 
   menuGroup = new THREE.Group();
   modelGroup = new THREE.Group();
+  viewerLightGroup = new THREE.Group();
+  menuLightGroup = new THREE.Group();
 
   handScene = new THREE.Scene();
   handCamera = new THREE.PerspectiveCamera(45, 1, 0.01, 50);
@@ -109,16 +111,19 @@ class ThreeEngine {
     this.scene.background = null;
     this.scene.add(this.modelGroup);
     this.scene.add(this.menuGroup);
+    this.scene.add(this.viewerLightGroup);
+    this.scene.add(this.menuLightGroup);
 
     // 카메라는 기본 0번(로봇)과 1번(메뉴) 레이어를 모두 보도록 설정
     this.camera.layers.enable(1);
     this.menuRaycaster.layers.set(1);
 
-    // 조명 설정 (3점 조명 및 4K 고해상도 안티앨리어싱 섀도우)
+    // ====================================================
+    // [1] 뷰어 모드 전용 조명 (로봇팔 Z=0 최적화 3점 조명 + 4K 타이트 섀도우)
+    // ====================================================
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.15);
-    this.scene.add(ambientLight);
+    this.viewerLightGroup.add(ambientLight);
 
-    // 주광 (Key Light) - 우측 상단에서 강한 대비와 선명한 음영 생성
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.8);
     keyLight.position.set(6, 8, 6);
     keyLight.castShadow = true;
@@ -132,19 +137,71 @@ class ThreeEngine {
     keyLight.shadow.camera.right = 3.5;
     keyLight.shadow.camera.top = 4.0;
     keyLight.shadow.camera.bottom = -1.5;
-    this.scene.add(keyLight);
+    this.viewerLightGroup.add(keyLight);
 
-    // 보조광 (Fill Light) - 좌측 암부의 디테일을 은은하게 살려주는 쿨톤 필라이트
     const fillLight = new THREE.DirectionalLight(0xd0e0ff, 0.7);
     fillLight.position.set(-6, 2, 4);
     fillLight.castShadow = false;
-    this.scene.add(fillLight);
+    this.viewerLightGroup.add(fillLight);
 
-    // 역광 (Rim Light) - 로봇팔 후면에서 형태 윤곽선과 메탈릭 림 하이라이트 생성
     const rimLight = new THREE.DirectionalLight(0xffffff, 2.0);
     rimLight.position.set(0, 5, -8);
     rimLight.castShadow = false;
-    this.scene.add(rimLight);
+    this.viewerLightGroup.add(rimLight);
+
+    // ====================================================
+    // [2] 메뉴 모드 전용 조명 (정면 카드 Z=-2.0 조준 고휘도 크리스탈 글래스 조명 리그)
+    // ====================================================
+    // 1. 메뉴판 전체의 기본 명도를 시원하게 끌어올리는 전역 앰비언트 (4.0)
+    const menuAmbient = new THREE.AmbientLight(0xffffff, 4.0);
+    this.menuLightGroup.add(menuAmbient);
+
+    // 2. 정면 활성 카드(Z=-2.0)를 전면에서 강력하게 비추는 메인 주광 (7.5)
+    // 위치: (0, 1.2, 2.5) 카메라 바로 위에서 정면 카드(0, 0, -2)를 직격 조사
+    const menuKeyLight = new THREE.DirectionalLight(0xffffff, 7.5);
+    menuKeyLight.position.set(0, 1.2, 2.5);
+    menuKeyLight.target.position.set(0, 0, -2);
+    this.menuLightGroup.add(menuKeyLight);
+    this.menuLightGroup.add(menuKeyLight.target);
+
+    // 3. 카드 상단 베벨 유리에 눈부신 엣지 광택을 내는 크리스탈 탑 림 라이트 (4.5)
+    const menuTopRim = new THREE.DirectionalLight(0xffffff, 4.5);
+    menuTopRim.position.set(0, 4.5, -0.5);
+    menuTopRim.target.position.set(0, 0, -2);
+    this.menuLightGroup.add(menuTopRim);
+    this.menuLightGroup.add(menuTopRim.target);
+
+    // 4. 우측 보조광 (3.5)
+    const menuRightFill = new THREE.DirectionalLight(0xffffff, 3.5);
+    menuRightFill.position.set(4.0, 1.5, -0.5);
+    menuRightFill.target.position.set(0, 0, -2);
+    this.menuLightGroup.add(menuRightFill);
+    this.menuLightGroup.add(menuRightFill.target);
+
+    // 5. 좌측 보조광 (3.5)
+    const menuLeftFill = new THREE.DirectionalLight(0xffffff, 3.5);
+    menuLeftFill.position.set(-4.0, 1.5, -0.5);
+    menuLeftFill.target.position.set(0, 0, -2);
+    this.menuLightGroup.add(menuLeftFill);
+    this.menuLightGroup.add(menuLeftFill.target);
+
+    // 6. 하단 업라이트 (3.0) - 카드의 하단부와 텍스트 음영 완전 제거
+    const menuBottomUp = new THREE.DirectionalLight(0xffffff, 3.0);
+    menuBottomUp.position.set(0, -3.5, 0.0);
+    menuBottomUp.target.position.set(0, 0, -2);
+    this.menuLightGroup.add(menuBottomUp);
+    this.menuLightGroup.add(menuBottomUp.target);
+
+    // 조명 객체들의 레이어를 0과 1 모두 활성화하여 레이어 격리 문제 원천 방지
+    [menuAmbient, menuKeyLight, menuTopRim, menuRightFill, menuLeftFill, menuBottomUp].forEach(l => {
+      l.layers.enable(0);
+      l.layers.enable(1);
+    });
+
+    // 초기 상태: 기본 MENU 모드이므로 메뉴 조명 켜짐, 뷰어 조명 꺼짐
+    this.menuLightGroup.visible = true;
+    this.viewerLightGroup.visible = false;
+
     this.resizeHandler = this.onWindowResize.bind(this);
   }
 
@@ -364,23 +421,35 @@ class ThreeEngine {
       };
 
       img.onload = () => {
-        const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
-        baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.5)"; baseCtx.stroke();
+        const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.025)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
+        baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
         baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
         const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
         drawContent(item.name);
       };
-      img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 0.2)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
+      img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
 
-      const glassParams = { color: 0xffffff, metalness: 0.1, roughness: 0.05, transmission: 0.7, thickness: 0.3, ior: 1.5, dispersion: 2.0, envMapIntensity: 1.0, clearcoat: 0.5, clearcoatRoughness: 0.1, transparent: true, side: THREE.DoubleSide };
+      const glassParams = {
+        color: 0xffffff,
+        metalness: 0.0,
+        roughness: 0.0,
+        transmission: 0.85,
+        thickness: 0.05,
+        ior: 1.5,
+        dispersion: 5.0,
+        envMapIntensity: 0.0,
+        transparent: true,
+        side: THREE.DoubleSide
+      };
       const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
 
-      // 조명 연산에서 제외시키기 위해 썸네일 메뉴들을 1번 레이어에 단독 배치합니다.
-      mesh.layers.set(1);
+      // 메뉴 카드가 0번/1번 조명을 모두 온전히 수광할 수 있도록 레이어 등록
+      mesh.layers.enable(0);
+      mesh.layers.enable(1);
 
       mesh.position.set(x, y, z); mesh.lookAt(0, y, 0); mesh.rotation.y += Math.PI;
       const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
@@ -540,6 +609,13 @@ class ThreeEngine {
     if (!this.isIntroAnimating) { this.camera.position.lerp(this.targetCamPos, 0.1); }
 
     const state = useViewerStore.getState();
+
+    // 모드(MENU vs VIEWER)에 따른 전용 조명 그룹 자동 전환
+    const isMenu = state.appState === 'MENU';
+    if (this.menuLightGroup.visible !== isMenu) {
+      this.menuLightGroup.visible = isMenu;
+      this.viewerLightGroup.visible = !isMenu;
+    }
 
     if (state.appState === 'MENU') {
       const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);

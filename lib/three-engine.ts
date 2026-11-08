@@ -251,20 +251,17 @@ class ThreeEngine {
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
     this.updateOutlineConfig();
 
-    // [방식 2 (핵심)] OutlinePass overlayMaterial 블렌딩을 NormalBlending으로 전환하여 투명도 오버레이 정상화
-    this.outlinePass.overlayMaterial.blending = THREE.NormalBlending;
+    // [1단계] Premultiplied Alpha 오버레이 블렌딩: 알파 중복 곱셈 없이 순정 가우시안 감쇄를 보존하여 전면/은면 두께 대비 완벽 구현
+    this.outlinePass.overlayMaterial.blending = THREE.CustomBlending;
+    this.outlinePass.overlayMaterial.blendEquation = THREE.AddEquation;
+    this.outlinePass.overlayMaterial.blendSrc = THREE.OneFactor;
+    this.outlinePass.overlayMaterial.blendDst = THREE.OneMinusSrcAlphaFactor;
+    this.outlinePass.overlayMaterial.blendEquationAlpha = THREE.AddEquation;
+    this.outlinePass.overlayMaterial.blendSrcAlpha = THREE.OneFactor;
+    this.outlinePass.overlayMaterial.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
+
     // [방식 1 (안전 옵션)] 불필요한 패턴 텍스처 연산 차단
     this.outlinePass.usePatternTexture = false;
-
-    // [은면 차단] 가려진 은면 아웃라인은 완전히 끄고 알파(d)까지 0으로 차단하여 검은 마스크 생성 방지
-    this.outlinePass.edgeDetectionMaterial.fragmentShader = this.outlinePass.edgeDetectionMaterial.fragmentShader.replace(
-      'gl_FragColor = vec4(edgeColor, 1.0) * vec4(d);',
-      `
-      float isVisible = (1.0 - visibilityFactor > 0.001) ? 1.0 : 0.0;
-      gl_FragColor = vec4(edgeColor, 1.0) * vec4(d * isVisible);
-      `
-    );
-    this.outlinePass.edgeDetectionMaterial.needsUpdate = true;
 
     // 배경과 격리된 조인트 링(발광 배수 2.2)의 선명한 블룸 효과
     const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
@@ -307,8 +304,8 @@ class ThreeEngine {
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(renderScene);
     this.composer.addPass(this.gtaoPass);
-    this.composer.addPass(this.outlinePass);
     this.composer.addPass(this.bloomPass);
+    this.composer.addPass(this.outlinePass);
     this.composer.addPass(this.outputPass);
 
     window.addEventListener('resize', this.resizeHandler);

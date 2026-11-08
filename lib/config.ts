@@ -31,12 +31,12 @@ export const VIEWER_CONFIG = {
       tint_alpha: 0.3
     },
     outline: {
-      edgeStrength: 4.0,
-      edgeGlow: 0.3,
-      edgeThickness: 2.5,
-      pulsePeriod: 1.5,
-      visibleEdgeColor: "#00ad1d",
-      hiddenEdgeColor: "#030704"
+      edgeStrength: 3.0,
+      edgeGlow: 0.0,
+      edgeThickness: 1.0,
+      pulsePeriod: 2.0,
+      visibleEdgeColor: "#00a141",
+      hiddenEdgeColor: "#006529"
     }
   }
 };

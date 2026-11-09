@@ -6,20 +6,27 @@ import clsx from 'clsx';
 
 interface KeycapProps {
   hand: 'L' | 'R';
-  emoji: string;
+  icon: string;
 }
 
-const Keycap = ({ hand, emoji }: KeycapProps) => (
-  <div className="inline-flex items-center gap-1 bg-white border border-gray-200/80 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-xl shadow-[0_2px_6px_rgba(0,0,0,0.04),0_1px_1px_rgba(255,255,255,0.8)_inset]">
+const Keycap = ({ hand, icon }: KeycapProps) => (
+  <div className="inline-flex items-center gap-1.5 bg-white border border-gray-200/80 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-xl shadow-[0_2px_6px_rgba(0,0,0,0.04),0_1px_1px_rgba(255,255,255,0.8)_inset]">
     <span className="bg-gray-100 text-[#1e242c] text-[10px] sm:text-[11px] font-black px-1.5 py-0.5 rounded">
       {hand}
     </span>
-    <span className="text-sm sm:text-base leading-none select-none">{emoji}</span>
+    <img
+      src={`https://72dot.com/viewer/img/${icon}.svg`}
+      alt={`${hand} hand ${icon}`}
+      className={clsx(
+        "w-5 h-5 sm:w-6 sm:h-6 object-contain select-none pointer-events-none",
+        hand === 'R' && "scale-x-[-1]"
+      )}
+    />
   </div>
 );
 
 interface WidgetRowProps {
-  badge: string;
+  badge: React.ReactNode;
   keys: React.ReactNode;
   desc: React.ReactNode;
   isCompact?: boolean;
@@ -33,9 +40,9 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
     )}
   >
     {/* Left: Badge */}
-    <div className="flex items-center gap-2.5 sm:w-24 shrink-0">
+    <div className="flex items-center gap-2.5 sm:w-28 shrink-0">
       <span className="w-2 h-2 rounded-full bg-[#00a141] shrink-0" />
-      <span className="text-xs sm:text-sm font-black tracking-wider text-[#1e242c] uppercase">
+      <span className="text-xs sm:text-sm font-black tracking-wider text-[#1e242c] uppercase inline-flex items-center gap-1">
         {badge}
       </span>
     </div>
@@ -44,7 +51,7 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
     <div className="flex items-center gap-1.5 shrink-0">{keys}</div>
 
     {/* Right: Description */}
-    <div className="text-xs sm:text-sm font-semibold text-[#6b7280] flex items-center sm:justify-end flex-1 break-keep leading-snug sm:text-right">
+    <div className="text-xs sm:text-sm font-normal text-[#6b7280] flex items-center sm:justify-end flex-1 break-keep leading-snug sm:text-right">
       {desc}
     </div>
   </div>
@@ -53,27 +60,25 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
 interface CardHeaderProps {
   num: string;
   title: string;
-  subtitle: string;
-  icon: string;
+  subtitle?: string;
 }
 
-const CardHeader = ({ num, title, subtitle, icon }: CardHeaderProps) => (
-  <div className="flex items-center justify-between pb-4 mb-4 border-b border-gray-100">
+const CardHeader = ({ num, title, subtitle }: CardHeaderProps) => (
+  <div className="flex items-center justify-between mb-4">
     <div className="flex items-center gap-3">
-      <div className="w-9 h-9 rounded-xl bg-[#e8f7ee] flex items-center justify-center text-[#00a141] font-black text-sm">
+      <div className="w-9 h-9 rounded-xl bg-[#00a141] flex items-center justify-center text-white font-black text-sm">
         {num}
       </div>
       <div>
-        <h3 className="text-lg font-black tracking-tight text-[#1e242c] flex items-center gap-2">
+        <h3 className="text-lg font-black tracking-tight text-[#0f2f82] flex items-center gap-2">
           {title}
-          <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-[#f4f6f8] text-[#6b7280]">
-            {subtitle}
-          </span>
+          {subtitle && (
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-[#f4f6f8] text-[#6b7280]">
+              {subtitle}
+            </span>
+          )}
         </h3>
       </div>
-    </div>
-    <div className="w-8 h-8 rounded-full bg-[#f4f6f8] text-[#6b7280] flex items-center justify-center">
-      <span className="material-symbols-outlined text-[17px]">{icon}</span>
     </div>
   </div>
 );
@@ -81,7 +86,7 @@ const CardHeader = ({ num, title, subtitle, icon }: CardHeaderProps) => (
 const SectionDivider = ({ title }: { title: string }) => (
   <div className="flex items-center gap-3 mb-2.5 px-2">
     <div className="flex-1 h-[1px] bg-gray-200" />
-    <span className="text-[11px] font-bold text-[#6b7280] uppercase tracking-wider bg-[#f4f6f8] px-2.5 py-0.5 rounded-md">
+    <span className="text-[11px] font-bold text-[#6b7280] uppercase tracking-wider px-1">
       {title}
     </span>
     <div className="flex-1 h-[1px] bg-gray-200" />
@@ -130,7 +135,7 @@ export function Overlay() {
             </div>
             <div className="flex flex-col text-left">
               <div className="flex items-center gap-2">
-                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-[#1e242c]">
+                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-[#0f2f82]">
                   How to <span className="text-[#00a141]">Use</span>
                 </h2>
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-[#00a141]/10 text-[#00a141]">
@@ -154,15 +159,15 @@ export function Overlay() {
             {/* CARD 1: COMMON Widget Card */}
             <article className="bg-white rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white flex flex-col justify-between">
               <div>
-                <CardHeader num="01" title="COMMON" subtitle="기본 제어" icon="touch_app" />
+                <CardHeader num="01" title="COMMON" />
                 <div className="flex flex-col gap-2.5">
                   <WidgetRow
                     badge="BUTTON"
                     keys={
                       <div className="inline-flex items-center gap-1">
-                        <Keycap hand="L" emoji="👆" />
+                        <Keycap hand="L" icon="hands_open" />
                         <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                        <Keycap hand="R" emoji="👆" />
+                        <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
                     desc="HELP / CLOSE 버튼 터치"
@@ -171,29 +176,35 @@ export function Overlay() {
                     badge="VIEWER"
                     keys={
                       <div className="inline-flex items-center gap-1">
-                        <Keycap hand="L" emoji="🤏" />
+                        <Keycap hand="L" icon="hands_pinch" />
                         <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                        <Keycap hand="R" emoji="🤏" />
+                        <Keycap hand="R" icon="hands_pinch" />
                       </div>
                     }
                     desc={
-                      <div className="flex items-center gap-1 sm:justify-end flex-1">
-                        <span>포커스 된 썸네일 핀치</span>
-                        <span className="text-[#00a141] font-bold">→</span>
-                        <span className="text-[#1e242c] font-bold">뷰어 모드 전환</span>
-                      </div>
-                    }
+                        <span className="inline-flex items-center gap-1">
+                          <span>메뉴 모드</span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                          <span>뷰어 모드 전환</span>
+                        </span>
+                      }
                   />
                   <WidgetRow
                     badge="MENU"
                     keys={
                       <div className="inline-flex items-center gap-1">
-                        <Keycap hand="L" emoji="✌️" />
-                        <span className="text-[11px] text-[#00a141] font-bold px-0.5">+</span>
-                        <Keycap hand="R" emoji="✌️" />
+                        <Keycap hand="L" icon="hands_vsign" />
+                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">&amp;</span>
+                        <Keycap hand="R" icon="hands_vsign" />
                       </div>
                     }
-                    desc="언제든 메뉴 모드로 돌아가기"
+                    desc={
+                        <span className="inline-flex items-center gap-1">
+                          <span>뷰어 모드</span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                          <span>메뉴 모드 전환</span>
+                        </span>
+                      }
                   />
                 </div>
               </div>
@@ -202,40 +213,50 @@ export function Overlay() {
             {/* CARD 2: MENU Widget Card */}
             <article className="bg-white rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white flex flex-col justify-between">
               <div>
-                <CardHeader num="02" title="MENU" subtitle="메뉴 제어" icon="swap_vert" />
+                <CardHeader num="02" title="MENU MODE" />
                 <div className="flex flex-col gap-2.5">
                   <WidgetRow
-                    badge="SCROLL ↑"
+                    badge={
+                      <span className="inline-flex items-center gap-0.5">
+                        <span>SCROLL</span>
+                      </span>
+                    }
                     keys={
                       <div className="inline-flex items-center gap-1">
-                        <Keycap hand="L" emoji="✊" />
+                        <Keycap hand="L" icon="hands_fist" />
                         <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                        <Keycap hand="R" emoji="✊" />
+                        <Keycap hand="R" icon="hands_fist" />
                       </div>
                     }
-                    desc="상/좌 방향으로 주먹 이동"
-                  />
-                  <WidgetRow
-                    badge="SCROLL ↓"
-                    keys={
-                      <div className="inline-flex items-center gap-1">
-                        <Keycap hand="L" emoji="✊" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                        <Keycap hand="R" emoji="✊" />
-                      </div>
+                    desc={
+                      <div className="flex flex-col sm:items-end leading-tight gap-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <span>상향 스크롤 : </span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_upward</span>
+                            <span>or</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+                            <span>이동</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <span>하향 스크롤 : </span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_downward</span>
+                            <span>or</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                            <span>이동</span>
+                          </span>
+                        </div>
                     }
-                    desc="하/우 방향으로 주먹 이동"
                   />
                   <WidgetRow
                     badge="FOCUS"
                     keys={
                       <div className="inline-flex items-center gap-1">
-                        <Keycap hand="L" emoji="🖐️" />
+                        <Keycap hand="L" icon="hands_open" />
                         <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                        <Keycap hand="R" emoji="🖐️" />
+                        <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
-                    desc="썸네일 위에 엄지/검지 끝"
+                    desc="썸네일 위 엄지 or 검지 끝 터치"
                   />
                 </div>
               </div>
@@ -245,7 +266,7 @@ export function Overlay() {
           {/* Right Column: VIEWER Large Widget Card */}
           <article className="lg:col-span-6 bg-white rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white flex flex-col justify-between">
             <div>
-              <CardHeader num="03" title="VIEWER" subtitle="3D 모델 뷰어" icon="view_in_ar" />
+              <CardHeader num="03" title="VIEWER MODE" />
 
               <div className="flex flex-col gap-5">
                 {/* Section 1: 로봇 전체 */}
@@ -257,27 +278,53 @@ export function Overlay() {
                       isCompact
                       keys={
                         <div className="inline-flex items-center gap-1">
-                          <Keycap hand="L" emoji="✊" />
-                          <span className="text-[11px] text-[#00a141] font-bold px-0.5">+</span>
-                          <Keycap hand="R" emoji="✊" />
+                          <Keycap hand="L" icon="hands_fist" />
+                          <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">&amp;</span>
+                          <Keycap hand="R" icon="hands_fist" />
                         </div>
                       }
-                      desc="주먹 간격 ⇔ 확대/축소"
+                      desc={
+                        <span className="inline-flex items-center gap-1">
+                          <span>확대 / 축소 : 양주먹 간격</span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_range</span>
+                        </span>
+                      }
                     />
                     <WidgetRow
                       badge="MOVE"
                       isCompact
-                      keys={<Keycap hand="L" emoji="✊" />}
-                      desc="상하좌우 이동"
+                      keys={<Keycap hand="L" icon="hands_fist" />}
+                      desc={
+                        <span className="inline-flex items-center gap-1">
+                          <span>이동 : </span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_upward</span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_downward</span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+                          <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                          <span>이동</span>
+                        </span>
+                      }
                     />
                     <WidgetRow
                       badge="ROTATE"
                       isCompact
-                      keys={<Keycap hand="R" emoji="✊" />}
+                      keys={<Keycap hand="R" icon="hands_fist" />}
                       desc={
-                        <span>
-                          상하:X축 좌우:Y축<br className="hidden sm:inline" /> 손목 좌우 회전:Z축 회전
-                        </span>
+                        <div className="flex flex-col sm:items-end leading-tight gap-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <span>X축 회전 :</span>
+                            <span className="material-symbols-outlined text-[15px]">height</span>
+                            <span>이동 / Y축 회전 :</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_range</span>
+                            <span>이동</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <span>Z축 회전 : 손목</span>
+                            <span className="material-symbols-outlined text-[15px]">rotate_left</span>
+                            <span className="material-symbols-outlined text-[15px]">rotate_right</span>
+                            <span>회전</span>
+                          </span>
+                        </div>
                       }
                     />
                   </div>
@@ -292,36 +339,44 @@ export function Overlay() {
                       isCompact
                       keys={
                         <div className="inline-flex items-center gap-1">
-                          <Keycap hand="L" emoji="🤏" />
+                          <Keycap hand="L" icon="hands_pinch" />
                           <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                          <Keycap hand="R" emoji="🤏" />
+                          <Keycap hand="R" icon="hands_pinch" />
                         </div>
                       }
-                      desc="관절을 핀치하여 선택"
+                      desc="원하는 관절 핀치"
                     />
                     <WidgetRow
                       badge="ROTATE"
                       isCompact
                       keys={
                         <div className="inline-flex items-center gap-1">
-                          <Keycap hand="L" emoji="🤏" />
+                          <Keycap hand="L" icon="hands_point" />
                           <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
-                          <Keycap hand="R" emoji="🤏" />
+                          <Keycap hand="R" icon="hands_point" />
                         </div>
                       }
                       desc={
-                        <span>
-                          상/좌 이동 → 관절{" "}
-                          <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-emerald-100 text-[#00a141] font-black text-[11px]">
-                            ➖
-                          </span>{" "}
-                          회전<br />
-                          하/우 이동 → 관절{" "}
-                          <span className="inline-flex items-center justify-center w-4 h-4 rounded bg-emerald-100 text-[#00a141] font-black text-[11px]">
-                            ➕
-                          </span>{" "}
-                          회전
-                        </span>
+                        <div className="flex flex-col sm:items-end leading-tight gap-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <span>관절</span>
+                            <span className="material-symbols-outlined text-[15px]">rotate_left</span>
+                            <span>회전 :</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_upward</span>
+                            <span>or</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_back</span>
+                            <span>이동</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <span>관절</span>
+                            <span className="material-symbols-outlined text-[15px]">rotate_right</span>
+                            <span>회전 :</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_downward</span>
+                            <span>or</span>
+                            <span className="material-symbols-outlined text-[15px]">arrow_forward</span>
+                            <span>이동</span>
+                          </span>
+                        </div>
                       }
                     />
                   </div>
@@ -336,12 +391,12 @@ export function Overlay() {
                       isCompact
                       keys={
                         <div className="inline-flex items-center gap-1">
-                          <Keycap hand="L" emoji="👍" />
-                          <span className="text-[11px] text-[#00a141] font-bold px-0.5">+</span>
-                          <Keycap hand="R" emoji="👍" />
+                          <Keycap hand="L" icon="hands_thumb" />
+                          <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">&amp;</span>
+                          <Keycap hand="R" icon="hands_thumb" />
                         </div>
                       }
-                      desc="초기 위치 및 각도로 리셋"
+                      desc="위치/회전/관절 모두 초기화"
                     />
                   </div>
                 </div>

@@ -778,7 +778,12 @@ class ThreeEngine {
       const baseColor = new THREE.Color(this.selectionColor);
       // 그림자 영역이 백화(Whiteout)되지 않고 선명한 그린 틴트를 유지하도록 emissive 강도를 0.25로 조정
       const intensity = this.selectionAlpha * next * 0.25;
-      baseColor.multiplyScalar(intensity); mesh.material.emissive.copy(baseColor);
+      baseColor.multiplyScalar(intensity);
+      if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((mat: any) => { if (mat?.emissive) mat.emissive.copy(baseColor); });
+      } else if (mesh.material?.emissive) {
+        mesh.material.emissive.copy(baseColor);
+      }
       if ((target === 0 && next === 0) || (target === 1 && next === 1)) this.selectionFades.delete(uuid);
     }
   }
@@ -801,9 +806,36 @@ class ThreeEngine {
 
   checkRaycast(normalizedX: number, normalizedY: number) {
     if (this.selectableNodeNames.length === 0) return null;
-    const ndcX = ((1 - normalizedX) * 2) - 1; const ndcY = -(normalizedY * 2) + 1; this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    const ndcX = ((1 - normalizedX) * 2) - 1;
+    const ndcY = -(normalizedY * 2) + 1;
+    this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+
     const intersects = this.raycaster.intersectObjects(this.modelGroup.children, true);
-    for (const hit of intersects) { if (this.selectableNodeNames.includes(hit.object.name)) return hit.object; } return null;
+
+    for (const hit of intersects) {
+      // 히트된 메쉬에서 위로 올라가며 직속 *_joint와 그 아래 직계 자식(partRoot)을 찾음
+      let curr: THREE.Object3D | null = hit.object;
+      let partRoot: THREE.Object3D = hit.object;
+
+      while (curr && curr !== this.modelGroup) {
+        if (curr.name.endsWith('_joint')) {
+          const baseName = curr.name.replace(/_joint$/, '');
+
+          // 유효한 관절이고, 클릭한 파츠가 'baseName' 또는 'baseName_*' 규칙에 맞는지 확인
+          const isValidPart =
+            partRoot.name === baseName || partRoot.name.startsWith(`${baseName}_`);
+
+          if (this.selectableNodeNames.includes(baseName) && isValidPart) {
+            // 'hand_a', 'hand_b' 등을 집었더라도 항상 대표 객체인 'hand'를 반환 (일관성 유지)
+            return curr.getObjectByName(baseName) || partRoot;
+          }
+          break;
+        }
+        partRoot = curr;
+        curr = curr.parent;
+      }
+    }
+    return null;
   }
 
   checkMenuRaycast(normalizedX: number, normalizedY: number) {
@@ -882,42 +914,90 @@ class ThreeEngine {
     } else { this.currentHoverMesh = null; }
   }
 
+  getPartMeshes(targetObj: THREE.Object3D | null): THREE.Mesh[] {
+    const meshes: THREE.Mesh[] = [];
+    if (!targetObj) return meshes;
+
+    // targetObj의 부모를 따라 올라가서 정확한 *_joint 객체와 baseName을 찾음
+    let jointObj: THREE.Object3D | null = null;
+    let baseName = '';
+
+    if (targetObj.name.endsWith('_joint')) {
+      jointObj = targetObj;
+      baseName = targetObj.name.replace(/_joint$/, '');
+    } else if (this.loadedJoints[`${targetObj.name}_joint`]) {
+      jointObj = this.loadedJoints[`${targetObj.name}_joint`];
+      baseName = targetObj.name;
+    } else {
+      let curr: THREE.Object3D | null = targetObj.parent;
+      while (curr && curr !== this.modelGroup) {
+        if (curr.name.endsWith('_joint')) {
+          jointObj = curr;
+          baseName = curr.name.replace(/_joint$/, '');
+          break;
+        }
+        curr = curr.parent;
+      }
+    }
+
+    if (!jointObj || !baseName) {
+      if ((targetObj as THREE.Mesh).isMesh) meshes.push(targetObj as THREE.Mesh);
+      return meshes;
+    }
+
+    // jointObj의 직계 자식 중 'baseName' 이거나 'baseName_'으로 시작하는 모든 파츠 수집
+    jointObj.children.forEach(child => {
+      // 다른 하위 관절(*_joint)은 제외
+      if (child.name.endsWith('_joint')) return;
+
+      if (child.name === baseName || child.name.startsWith(`${baseName}_`)) {
+        child.traverse((node: any) => {
+          if (node.isMesh) {
+            // 조인트 링(TorusGeometry)이나 바닥 판(ShaderMaterial) 제외
+            if (node.geometry?.type !== 'TorusGeometry' && node.material?.type !== 'ShaderMaterial') {
+              meshes.push(node);
+            }
+          }
+        });
+      }
+    });
+
+    return meshes;
+  }
+
   applySelection(hitMesh: any) {
     const store = useViewerStore.getState();
     if (hitMesh) {
       if (this.selectedMesh !== hitMesh) {
-        if (this.selectedMesh) this.registerFade(this.selectedMesh, 0);
-        this.selectedMesh = hitMesh;
-        this.registerFade(this.selectedMesh, 1);
+        // 이전 선택 파츠들의 그린 틴트 해제
+        if (this.selectedMesh) {
+          const prevMeshes = this.getPartMeshes(this.selectedMesh);
+          prevMeshes.forEach(m => this.registerFade(m, 0));
+        }
 
-        // 뷰어 모드 전용 pmndrs OutlineEffect 선택 등록 (Layers 기반이므로 단일 부품만 깨끗하게 격리)
+        // 새 선택 파츠(hand + hand_parts) 등록 및 그린 틴트 적용
+        this.selectedMesh = hitMesh;
+        const targetMeshes = this.getPartMeshes(this.selectedMesh);
+        targetMeshes.forEach(m => this.registerFade(m, 1));
+
+        // pmndrs OutlineEffect에 형제 메쉬 배열 전체 등록 (하나의 합쳐진 외곽선으로 글로우 처리됨)
         if (this.viewerOutlineEffect) {
           this.viewerOutlineEffect.selection.clear();
-          const meshes: THREE.Mesh[] = [];
-          if (hitMesh.isMesh) {
-            meshes.push(hitMesh);
-          } else {
-            hitMesh.traverse((child: any) => {
-              if (child.isMesh) meshes.push(child);
-            });
-          }
-          this.viewerOutlineEffect.selection.set(meshes.length > 0 ? meshes : [hitMesh]);
+          this.viewerOutlineEffect.selection.set(targetMeshes);
         }
 
         // 레거시 OutlinePass 호환 유지
         if (this.outlinePass) {
-          const isolatedTarget = Object.create(hitMesh);
-          isolatedTarget.traverse = function(callback: (obj: THREE.Object3D) => void) {
-            callback(hitMesh);
-          };
-          this.outlinePass.selectedObjects = [isolatedTarget];
+          this.outlinePass.selectedObjects = targetMeshes;
         }
 
-        store.setSelectedPart(hitMesh.name.replace(/_/g, ' ').toUpperCase());
+        const displayName = hitMesh.name.replace('_joint', '').replace(/_/g, ' ').toUpperCase();
+        store.setSelectedPart(displayName);
       }
     } else {
       if (this.selectedMesh) {
-        this.registerFade(this.selectedMesh, 0);
+        const prevMeshes = this.getPartMeshes(this.selectedMesh);
+        prevMeshes.forEach(m => this.registerFade(m, 0));
         this.selectedMesh = null;
         if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
         if (this.outlinePass) this.outlinePass.selectedObjects = [];

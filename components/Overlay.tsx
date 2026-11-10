@@ -160,7 +160,7 @@ export function Overlay() {
           {/* Left Column: COMMON & MENU Widget Cards */}
           <div className="lg:col-span-6 flex flex-col gap-5 sm:gap-6">
             {/* CARD 1: COMMON Widget Card */}
-            <article className="bg-white rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white flex flex-col justify-between">
+            <article className="bg-white/90 rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white/90 flex flex-col justify-between">
               <div>
                 <CardHeader num="01" title="COMMON" />
                 <div className="flex flex-col gap-2.5">
@@ -214,7 +214,7 @@ export function Overlay() {
             </article>
 
             {/* CARD 2: MENU Widget Card */}
-            <article className="bg-white rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white flex flex-col justify-between">
+            <article className="bg-white/90 rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white/90 flex flex-col justify-between">
               <div>
                 <CardHeader num="02" title="MENU MODE" />
                 <div className="flex flex-col gap-2.5">
@@ -267,7 +267,7 @@ export function Overlay() {
           </div>
 
           {/* Right Column: VIEWER Large Widget Card */}
-          <article className="lg:col-span-6 bg-white rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white flex flex-col justify-between">
+          <article className="lg:col-span-6 bg-white/90 rounded-[32px] p-6 sm:p-7 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white/90 flex flex-col justify-between">
             <div>
               <CardHeader num="03" title="VIEWER MODE" />
 

@@ -10,15 +10,18 @@ interface KeycapProps {
 }
 
 const Keycap = ({ hand, icon }: KeycapProps) => (
-  <div className="inline-flex items-center gap-1.5 bg-white border border-gray-200/80 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-xl shadow-[0_2px_6px_rgba(0,0,0,0.04),0_1px_1px_rgba(255,255,255,0.8)_inset]">
-    <span className="bg-gray-100 text-[#1e242c] text-[10px] sm:text-[11px] font-black px-1.5 py-0.5 rounded">
+  <div className="inline-flex items-center gap-0 py-0 my-[-2px]">
+    <span className="bg-[#00a141] text-[#ffffff] text-[10px] sm:text-[11px] font-black px-1.5 py-[3px] rounded shrink-0">
       {hand}
     </span>
     <img
       src={`https://72dot.com/viewer/img/${icon}.svg`}
       alt={`${hand} hand ${icon}`}
+      style={{
+        filter: 'invert(35%) sepia(94%) saturate(329%) hue-rotate(74deg) brightness(96%) contrast(83%)'
+      }}
       className={clsx(
-        "w-5 h-5 sm:w-6 sm:h-6 object-contain select-none pointer-events-none",
+        "w-8 h-8 sm:w-9 sm:h-9 object-contain select-none pointer-events-none shrink-0",
         hand === 'R' && "scale-x-[-1]"
       )}
     />
@@ -120,7 +123,7 @@ export function Overlay() {
         }
       }}
       className={clsx(
-        "fixed inset-0 z-[999] flex flex-col justify-center items-center p-3 sm:p-6 lg:p-8 bg-slate-100/60 backdrop-blur-md transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]",
+        "fixed inset-0 z-[999] flex flex-col justify-center items-center p-3 sm:p-6 lg:p-8 bg-slate-100/60 backdrop-blur-md backdrop-contrast-200 backdrop-saturate-0 transition-all duration-500 ease-[cubic-bezier(0.16,1,0.3,1)]",
         isOverlayOpen
           ? "opacity-100 scale-100 visible pointer-events-auto"
           : "opacity-0 scale-[0.98] invisible pointer-events-none"
@@ -166,7 +169,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_open" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
+                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
@@ -177,7 +180,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_pinch" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
+                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_pinch" />
                       </div>
                     }
@@ -194,7 +197,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_vsign" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">&amp;</span>
+                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">&amp;</span>
                         <Keycap hand="R" icon="hands_vsign" />
                       </div>
                     }
@@ -224,7 +227,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_fist" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
+                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_fist" />
                       </div>
                     }
@@ -252,7 +255,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_open" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
+                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
@@ -279,7 +282,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_fist" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">&amp;</span>
+                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">&amp;</span>
                           <Keycap hand="R" icon="hands_fist" />
                         </div>
                       }
@@ -340,7 +343,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_pinch" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
+                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
                           <Keycap hand="R" icon="hands_pinch" />
                         </div>
                       }
@@ -352,7 +355,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_point" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">or</span>
+                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
                           <Keycap hand="R" icon="hands_point" />
                         </div>
                       }
@@ -392,7 +395,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_thumb" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold px-0.5">&amp;</span>
+                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">&amp;</span>
                           <Keycap hand="R" icon="hands_thumb" />
                         </div>
                       }

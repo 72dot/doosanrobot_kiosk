@@ -11,7 +11,7 @@ interface KeycapProps {
 
 const Keycap = ({ hand, icon }: KeycapProps) => (
   <div className="inline-flex items-center gap-0 py-0 my-[-2px]">
-    <span className="w-[36px] h-[36px] flex items-center justify-center bg-[#00a141] text-[#ffffff] text-sm font-black rounded-lg shrink-0">
+    <span className="w-[18px] h-[18px] flex items-center justify-center bg-[#00a141] text-[#ffffff] text-[10px] sm:text-[11px] font-black rounded-[0.3rem] shrink-0">
       {hand}
     </span>
     <img

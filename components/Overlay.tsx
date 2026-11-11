@@ -347,7 +347,7 @@ export function Overlay() {
                           <Keycap hand="R" icon="hands_pinch" />
                         </div>
                       }
-                      desc="원하는 관절 핀치"
+                      desc="선택 : 관절 핀치 / 해제 : 외부 핀치"
                     />
                     <WidgetRow
                       badge="ROTATE"

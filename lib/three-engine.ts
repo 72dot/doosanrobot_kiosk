@@ -17,7 +17,7 @@ import {
 } from 'postprocessing';
 import gsap from 'gsap';
 import { getDracoLoader } from './draco-loader';
-import { VIEWER_CONFIG, ASSETS_BASE_URL } from './config';
+import { VIEWER_CONFIG, ASSETS_BASE_URL, DEFAULT_CABLES_CONFIG, CablesConfig, CableItemConfig } from './config';
 import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
 import { useViewerStore } from '../store/useViewerStore';
 import { handEngine } from './hand-engine';
@@ -37,6 +37,271 @@ function hexToSRGBVector(hex: string): THREE.Vector3 {
   const g = parseInt(cleanHex.substring(2, 4) || 'ff', 16) / 255;
   const b = parseInt(cleanHex.substring(4, 6) || 'ff', 16) / 255;
   return new THREE.Vector3(r, g, b);
+}
+
+function axisStringToVector(axisStr = 'y', target = new THREE.Vector3()): THREE.Vector3 {
+  const clean = axisStr.trim().toLowerCase();
+  switch (clean) {
+    case 'x':
+    case '+x':
+      return target.set(1, 0, 0);
+    case '-x':
+      return target.set(-1, 0, 0);
+    case 'y':
+    case '+y':
+      return target.set(0, 1, 0);
+    case '-y':
+      return target.set(0, -1, 0);
+    case 'z':
+    case '+z':
+      return target.set(0, 0, 1);
+    case '-z':
+      return target.set(0, 0, -1);
+    default:
+      return target.set(0, 1, 0);
+  }
+}
+
+/**
+ * GC(가비지 컬렉션) 0바이트 고성능 실시간 베지어 튜브 클래스
+ * rootModel(gltf.scene) 로컬 좌표계에서 연산하여 블렌더 단위(m) 반지름과 1:1 매칭됨
+ */
+class HighPerfDynamicHose {
+  private rootModel: THREE.Object3D;
+  private anchorStart: THREE.Object3D;
+  private anchorEnd: THREE.Object3D;
+  public mesh: THREE.Mesh;
+  private geometry: THREE.BufferGeometry;
+  private curve: THREE.CubicBezierCurve3;
+
+  private tubularSegments: number;
+  private radius: number;
+  private radialSegments: number;
+  private tension: number;
+
+  private localAxisStart = new THREE.Vector3();
+  private localAxisEnd = new THREE.Vector3();
+  private localRefAxis = new THREE.Vector3();
+
+  private posAttr: THREE.BufferAttribute;
+  private normAttr: THREE.BufferAttribute;
+  private posArray: Float32Array;
+  private normArray: Float32Array;
+
+  private cosTable: Float32Array;
+  private sinTable: Float32Array;
+
+  private tangents: THREE.Vector3[];
+  private normals: THREE.Vector3[];
+  private binormals: THREE.Vector3[];
+
+  // 재사용 행렬 및 벡터 (메모리 할당 방지)
+  private invRootMatrix = new THREE.Matrix4();
+  private relMatrixStart = new THREE.Matrix4();
+  private relMatrixEnd = new THREE.Matrix4();
+  private vStart = new THREE.Vector3();
+  private vEnd = new THREE.Vector3();
+  private dirStart = new THREE.Vector3();
+  private dirEnd = new THREE.Vector3();
+  private refStart = new THREE.Vector3();
+  private pCurr = new THREE.Vector3();
+  private rotAxis = new THREE.Vector3();
+
+  constructor(options: {
+    name: string;
+    rootModel: THREE.Object3D;
+    anchorStart: THREE.Object3D;
+    anchorEnd: THREE.Object3D;
+    material: THREE.Material;
+    radius?: number;
+    tubularSegments?: number;
+    radialSegments?: number;
+    tension?: number;
+    startAxis?: string;
+    endAxis?: string;
+  }) {
+    this.rootModel = options.rootModel;
+    this.anchorStart = options.anchorStart;
+    this.anchorEnd = options.anchorEnd;
+    this.radius = options.radius ?? 0.04;
+    this.tubularSegments = options.tubularSegments ?? 32;
+    this.radialSegments = options.radialSegments ?? 16;
+    this.tension = options.tension ?? 0.45;
+
+    axisStringToVector(options.startAxis ?? 'y', this.localAxisStart);
+    axisStringToVector(options.endAxis ?? 'y', this.localAxisEnd);
+
+    // 시작 단면의 비틀림(Twist) 점프를 막기 위한 기준 수직축 설정
+    if (Math.abs(this.localAxisStart.x) < 0.9) {
+      this.localRefAxis.set(1, 0, 0);
+    } else {
+      this.localRefAxis.set(0, 0, 1);
+    }
+
+    this.curve = new THREE.CubicBezierCurve3(
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3()
+    );
+
+    const pointCount = this.tubularSegments + 1;
+    this.tangents = Array.from({ length: pointCount }, () => new THREE.Vector3());
+    this.normals = Array.from({ length: pointCount }, () => new THREE.Vector3());
+    this.binormals = Array.from({ length: pointCount }, () => new THREE.Vector3());
+
+    this.cosTable = new Float32Array(this.radialSegments + 1);
+    this.sinTable = new Float32Array(this.radialSegments + 1);
+    for (let j = 0; j <= this.radialSegments; j++) {
+      const v = (j / this.radialSegments) * Math.PI * 2;
+      this.cosTable[j] = -Math.cos(v);
+      this.sinTable[j] = Math.sin(v);
+    }
+
+    this.updateCurveControlPoints();
+
+    // 최초 1회만 TubeGeometry를 생성하여 인덱스 및 UV 구조 확보
+    this.geometry = new THREE.TubeGeometry(
+      this.curve,
+      this.tubularSegments,
+      this.radius,
+      this.radialSegments,
+      false
+    );
+
+    this.posAttr = this.geometry.attributes.position as THREE.BufferAttribute;
+    this.normAttr = this.geometry.attributes.normal as THREE.BufferAttribute;
+    this.posArray = this.posAttr.array as Float32Array;
+    this.normArray = this.normAttr.array as Float32Array;
+
+    this.mesh = new THREE.Mesh(this.geometry, options.material);
+    this.mesh.name = options.name;
+    this.mesh.castShadow = true;
+    this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false;
+
+    // 첫 프레임 정점 정렬 수행
+    this.update();
+  }
+
+  private updateCurveControlPoints(): void {
+    // rootModel(gltf.scene) 기준 로컬 변환 행렬 계산 (블렌더 원본 미터 단위 유지)
+    this.invRootMatrix.copy(this.rootModel.matrixWorld).invert();
+    this.relMatrixStart.multiplyMatrices(this.invRootMatrix, this.anchorStart.matrixWorld);
+    this.relMatrixEnd.multiplyMatrices(this.invRootMatrix, this.anchorEnd.matrixWorld);
+
+    this.vStart.setFromMatrixPosition(this.relMatrixStart);
+    this.vEnd.setFromMatrixPosition(this.relMatrixEnd);
+
+    this.dirStart.copy(this.localAxisStart).transformDirection(this.relMatrixStart);
+    this.dirEnd.copy(this.localAxisEnd).transformDirection(this.relMatrixEnd);
+
+    // 시작 앵커와 함께 회전하는 기준 축 (튜브 비틀림 스냅 현상 원천 방지)
+    this.refStart.copy(this.localRefAxis).transformDirection(this.relMatrixStart);
+
+    const dist = this.vStart.distanceTo(this.vEnd);
+    const handleLength = Math.max(dist * this.tension, this.radius * 0.5);
+
+    this.curve.v0.copy(this.vStart);
+    this.curve.v1.copy(this.vStart).addScaledVector(this.dirStart, handleLength);
+    this.curve.v2.copy(this.vEnd).addScaledVector(this.dirEnd, handleLength);
+    this.curve.v3.copy(this.vEnd);
+  }
+
+  private computeFrames(): void {
+    const segments = this.tubularSegments;
+
+    for (let i = 0; i <= segments; i++) {
+      this.curve.getTangentAt(i / segments, this.tangents[i]);
+    }
+
+    // 앵커의 로컬 기준 축을 사용해 첫 세그먼트 Normal 결정 (연속성 보장)
+    const t0 = this.tangents[0];
+    this.normals[0].crossVectors(t0, this.refStart);
+    if (this.normals[0].lengthSq() < 1e-6) {
+      this.refStart.set(0, 1, 0);
+      if (Math.abs(t0.y) > 0.9) this.refStart.set(1, 0, 0);
+      this.normals[0].crossVectors(t0, this.refStart);
+    }
+    this.normals[0].normalize();
+    this.binormals[0].crossVectors(t0, this.normals[0]).normalize();
+
+    // Parallel Transport Frame (Bishop Frame) 전파
+    for (let i = 1; i <= segments; i++) {
+      const prevT = this.tangents[i - 1];
+      const currT = this.tangents[i];
+
+      this.rotAxis.crossVectors(prevT, currT);
+      const axisLen = this.rotAxis.length();
+
+      if (axisLen > 1e-6) {
+        this.rotAxis.multiplyScalar(1 / axisLen);
+        const dot = THREE.MathUtils.clamp(prevT.dot(currT), -1, 1);
+        const theta = Math.acos(dot);
+        this.normals[i].copy(this.normals[i - 1]).applyAxisAngle(this.rotAxis, theta);
+      } else {
+        this.normals[i].copy(this.normals[i - 1]);
+      }
+
+      this.binormals[i].crossVectors(currT, this.normals[i]).normalize();
+    }
+  }
+
+  public update(): void {
+    this.updateCurveControlPoints();
+    this.computeFrames();
+
+    const segments = this.tubularSegments;
+    const radial = this.radialSegments;
+    const radius = this.radius;
+
+    let ptr = 0;
+
+    for (let i = 0; i <= segments; i++) {
+      this.curve.getPointAt(i / segments, this.pCurr);
+
+      const N = this.normals[i];
+      const B = this.binormals[i];
+
+      for (let j = 0; j <= radial; j++) {
+        const cos = this.cosTable[j];
+        const sin = this.sinTable[j];
+
+        let nx = cos * N.x + sin * B.x;
+        let ny = cos * N.y + sin * B.y;
+        let nz = cos * N.z + sin * B.z;
+
+        const invLen = 1 / Math.hypot(nx, ny, nz);
+        nx *= invLen;
+        ny *= invLen;
+        nz *= invLen;
+
+        this.normArray[ptr] = nx;
+        this.normArray[ptr + 1] = ny;
+        this.normArray[ptr + 2] = nz;
+
+        this.posArray[ptr] = this.pCurr.x + radius * nx;
+        this.posArray[ptr + 1] = this.pCurr.y + radius * ny;
+        this.posArray[ptr + 2] = this.pCurr.z + radius * nz;
+
+        ptr += 3;
+      }
+    }
+
+    this.posAttr.needsUpdate = true;
+    this.normAttr.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    if (this.geometry) this.geometry.dispose();
+    if (this.mesh) {
+      if (Array.isArray(this.mesh.material)) {
+        this.mesh.material.forEach(m => m.dispose());
+      } else if (this.mesh.material) {
+        this.mesh.material.dispose();
+      }
+    }
+  }
 }
 
 class ThreeEngine {
@@ -70,6 +335,10 @@ class ThreeEngine {
   jointRings: Record<string, THREE.Mesh> = {};
   logicalTargets: Record<string, number> = {};
   jointAnimations: Record<string, any> = {};
+
+  // 동적 케이블(튜브) 관리 프로퍼티
+  dynamicHoses: HighPerfDynamicHose[] = [];
+  currentModelRoot: THREE.Object3D | null = null;
 
   selectableNodeNames: string[] = [];
   selectedMesh: THREE.Object3D | null = null;
@@ -534,34 +803,180 @@ class ThreeEngine {
   }
 
   resolveConfigVariables(data: any) {
+    const vars = data?.variables;
+    const compute = (expr: string) => {
+      if (!vars) return 0;
+      let processed = expr.replace(/\$([a-zA-Z0-9_]+)/g, (m, varName) => (vars[varName] === undefined) ? '0' : vars[varName]);
+      try { return new Function('return ' + processed)(); } catch (e) { return 0; }
+    };
+    const traverse = (obj: any) => {
+      if (!obj || typeof obj !== 'object') return;
+      for (let key in obj) {
+        const val = obj[key];
+        if (typeof val === 'string' && val.includes('$')) obj[key] = compute(val);
+        else if (typeof val === 'object' && val !== null) traverse(val);
+      }
+    };
+
+    if (vars) {
+      if (data.visuals) traverse(data.visuals);
+      if (data.cables) traverse(data.cables);
+      if (data.joints) traverse(data.joints);
+    }
+
     if (data.visuals) {
       if (data.visuals.base_plate) Object.assign(VIEWER_CONFIG.visuals.base_plate, data.visuals.base_plate);
       if (data.visuals.joint_rings) Object.assign(VIEWER_CONFIG.visuals.joint_rings, data.visuals.joint_rings);
       if (data.visuals.debug !== undefined) VIEWER_CONFIG.visuals.debug = data.visuals.debug;
+      if (data.visuals.cables) Object.assign(VIEWER_CONFIG.visuals.cables, data.visuals.cables);
     }
-    if (!data || !data.variables || !data.joints) return data.joints || data;
-    const vars = data.variables; const joints = data.joints;
-    const compute = (expr: string) => { let processed = expr.replace(/\$([a-zA-Z0-9_]+)/g, (m, varName) => (vars[varName] === undefined) ? '0' : vars[varName]); try { return new Function('return ' + processed)(); } catch (e) { return 0; } };
-    const traverse = (obj: any) => { for (let key in obj) { const val = obj[key]; if (typeof val === 'string' && val.includes('$')) obj[key] = compute(val); else if (typeof val === 'object' && val !== null) traverse(val); } }; traverse(joints); return joints;
+    if (data.cables) {
+      Object.assign(VIEWER_CONFIG.visuals.cables, data.cables);
+    }
+
+    return data.joints || data;
   }
 
   async loadJointConfig() {
+    // 모델 전환 시 이전 모델의 케이블 설정이 남지 않도록 기본값으로 초기화
+    VIEWER_CONFIG.visuals.cables = { ...DEFAULT_CABLES_CONFIG, items: [] };
+
     if (!VIEWER_CONFIG.configFile) return;
     try {
       const jsonRes = await fetch(`${VIEWER_CONFIG.modelPath}${VIEWER_CONFIG.configFile}?v=${Date.now()}`);
       if (!jsonRes.ok) throw new Error(`Config ${VIEWER_CONFIG.configFile} not found`);
       const rawData = await jsonRes.json();
       let finalJointConfig = [];
-      if (rawData.selection) { if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(rawData.selection.tint_color).getHex(); if (rawData.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(rawData.selection.tint_alpha); }
-      if (rawData && (rawData.variables || rawData.visuals)) finalJointConfig = this.resolveConfigVariables(rawData); else if (Array.isArray(rawData)) finalJointConfig = rawData; else if (rawData && rawData.joints) finalJointConfig = rawData.joints;
+      if (rawData.selection) {
+        if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(rawData.selection.tint_color).getHex();
+        if (rawData.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(rawData.selection.tint_alpha);
+      }
+      if (rawData && (rawData.variables || rawData.visuals || rawData.cables)) {
+        finalJointConfig = this.resolveConfigVariables(rawData);
+      } else if (Array.isArray(rawData)) {
+        finalJointConfig = rawData;
+      } else if (rawData && rawData.joints) {
+        finalJointConfig = rawData.joints;
+      }
+
       if (finalJointConfig && finalJointConfig.length > 0) {
         finalJointConfig.forEach((joint: any) => {
           if (joint.id !== undefined) { joint.id = String(joint.id); if (!joint.id.endsWith('_joint')) { joint.id = joint.id + '_joint'; } }
           if (joint.constraint && joint.constraint.target !== undefined) { joint.constraint.target = String(joint.constraint.target); if (!joint.constraint.target.endsWith('_joint')) { joint.constraint.target = joint.constraint.target + '_joint'; } }
         });
-        this.JOINT_CONFIG = finalJointConfig; this.selectableNodeNames = this.JOINT_CONFIG.map(joint => joint.id.replace('_joint', ''));
+        this.JOINT_CONFIG = finalJointConfig;
+        this.selectableNodeNames = this.JOINT_CONFIG.map(joint => joint.id.replace('_joint', ''));
       }
-    } catch (e) { console.warn("Config Load Error", e); this.JOINT_CONFIG = []; }
+    } catch (e) {
+      console.warn("Config Load Error", e);
+      this.JOINT_CONFIG = [];
+    }
+  }
+
+  /**
+   * 모델 내에서 'HD.cable' (또는 설정된 재질명 / *_cable 메쉬의 재질)을 찾아 복제 반환
+   */
+  extractCableMaterial(model: THREE.Object3D, targetMatName = 'HD.cable'): THREE.MeshStandardMaterial {
+    let foundMat: any = null;
+    let fallbackCableMeshMat: any = null;
+    const targetLower = targetMatName.toLowerCase();
+
+    model.traverse((node: any) => {
+      if (!node.isMesh || !node.material) return;
+      const mats = Array.isArray(node.material) ? node.material : [node.material];
+      for (const m of mats) {
+        if (!foundMat && (m.name || '').toLowerCase() === targetLower) {
+          foundMat = m;
+        }
+        if (!fallbackCableMeshMat && (node.name || '').toLowerCase().includes('cable')) {
+          fallbackCableMeshMat = m;
+        }
+      }
+    });
+
+    const source: any = foundMat || fallbackCableMeshMat;
+    if (source) {
+      const cloned = source.clone() as THREE.MeshStandardMaterial;
+      // TubeGeometry에는 color 버텍스 어트리뷰트가 없으므로 vertexColors 비활성화
+      if (cloned.vertexColors) {
+        cloned.vertexColors = false;
+      }
+      cloned.side = THREE.FrontSide;
+      cloned.needsUpdate = true;
+      return cloned;
+    }
+
+    // 폴백 기본 케이블 재질
+    return new THREE.MeshStandardMaterial({
+      name: targetMatName,
+      color: 0x1a1a1a,
+      metalness: 0.05,
+      roughness: 0.55,
+      envMapIntensity: 0.6
+    });
+  }
+
+  /**
+   * 로봇모델명.json의 cables 설정 및 hoseN_start / hoseN_end 규칙에 따라 동적 튜브 생성
+   */
+  initDynamicHoses(model: THREE.Object3D, cableConfig: CablesConfig) {
+    this.dynamicHoses = [];
+    if (!cableConfig || !cableConfig.enabled) return;
+
+    const prefix = cableConfig.prefix || 'hose';
+    const baseMaterial = this.extractCableMaterial(model, cableConfig.material || 'HD.cable');
+    const customItems = Array.isArray(cableConfig.items) ? cableConfig.items : [];
+
+    // count가 명시되어 있으면 1..count, 없으면 items 길이 또는 최대 10개까지 자동 탐색
+    const maxIndex = cableConfig.count > 0 ? cableConfig.count : Math.max(customItems.length, 10);
+
+    for (let i = 1; i <= maxIndex; i++) {
+      const hoseId = `${prefix}${i}`;
+      const itemOverride: CableItemConfig =
+        customItems.find(it => it.id === hoseId) || customItems[i - 1] || {};
+
+      const startName = itemOverride.start || `${hoseId}_start`;
+      const endName = itemOverride.end || `${hoseId}_end`;
+
+      const anchorStart = model.getObjectByName(startName);
+      const anchorEnd = model.getObjectByName(endName);
+
+      if (!anchorStart || !anchorEnd) {
+        // count가 명시되지 않은 자동 탐색 모드에서는 더 이상 없으면 중단
+        if (cableConfig.count <= 0 && i > customItems.length) break;
+        continue;
+      }
+
+      const defaultAxis = itemOverride.axis || cableConfig.axis || 'y';
+
+      const hose = new HighPerfDynamicHose({
+        name: `${hoseId}_mesh`,
+        rootModel: model,
+        anchorStart,
+        anchorEnd,
+        material: baseMaterial.clone(),
+        radius: Number(itemOverride.radius ?? cableConfig.radius ?? 0.04),
+        tubularSegments: Number(itemOverride.tubularSegments ?? cableConfig.tubularSegments ?? 32),
+        radialSegments: Number(itemOverride.radialSegments ?? cableConfig.radialSegments ?? 16),
+        tension: Number(itemOverride.tension ?? cableConfig.tension ?? 0.45),
+        startAxis: itemOverride.startAxis || defaultAxis,
+        endAxis: itemOverride.endAxis || defaultAxis
+      });
+
+      model.add(hose.mesh);
+      this.dynamicHoses.push(hose);
+    }
+  }
+
+  /**
+   * 관절 회전 후 월드 행렬을 최신화하고 모든 동적 튜브의 정점 버퍼를 갱신
+   */
+  updateDynamicHoses() {
+    if (this.dynamicHoses.length === 0 || !this.currentModelRoot) return;
+    this.currentModelRoot.updateMatrixWorld(true);
+    for (let i = 0; i < this.dynamicHoses.length; i++) {
+      this.dynamicHoses[i].update();
+    }
   }
 
   createBaseGradient(parentObj: THREE.Object3D, config: any) {
@@ -591,8 +1006,10 @@ class ThreeEngine {
         return { name: 'CSP_TextureLoader_Fix' };
       });
 
-      loader.load(fileToLoad, (gltf) => {
+      const fileUrl = fileToLoad.includes('?') ? fileToLoad : `${fileToLoad}?v=${Date.now()}`;
+      loader.load(fileUrl, (gltf) => {
         const model = gltf.scene;
+        this.currentModelRoot = model;
         if (gltf.animations && gltf.animations.length > 0) { this.mixer = new THREE.AnimationMixer(model); gltf.animations.forEach((clip) => this.mixer!.clipAction(clip).play()); }
         const box = new THREE.Box3().setFromObject(model); const center = box.getCenter(new THREE.Vector3()); const size = box.getSize(new THREE.Vector3());
         this.baseScale = 0.5 / Math.max(size.x, size.y, size.z); model.scale.setScalar(this.baseScale);
@@ -646,7 +1063,15 @@ class ThreeEngine {
             }
           }
         });
-        this.modelGroup.add(model); resolve();
+        this.modelGroup.add(model);
+        model.updateMatrixWorld(true);
+
+        // 고정 케이블 PBR 세팅 완료 후 동적 케이블(hose1 ~ hoseN) 초기화
+        if (visuals.cables && visuals.cables.enabled) {
+          this.initDynamicHoses(model, visuals.cables);
+        }
+
+        resolve();
       }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
     });
   }
@@ -697,6 +1122,8 @@ class ThreeEngine {
     this.modelGroup.rotation.z += (state.targetRotationZ - this.modelGroup.rotation.z) * 0.05;
 
     this.updateJointAnimations();
+    // 관절 회전 직후 1프레임 지연 없이 동적 튜브 정점 버퍼 동기화
+    this.updateDynamicHoses();
     this.updateSelectionFades(delta);
     this.updateMenuGlowAnimations();
 
@@ -1081,6 +1508,9 @@ class ThreeEngine {
       child.traverse((node: any) => { if (node.isMesh) { if (node.geometry) node.geometry.dispose(); if (node.material) { if (Array.isArray(node.material)) node.material.forEach((m: any) => m.dispose()); else node.material.dispose(); } } });
       this.modelGroup.remove(child);
     }
+    this.dynamicHoses.forEach(h => h.dispose());
+    this.dynamicHoses = [];
+    this.currentModelRoot = null;
     this.JOINT_CONFIG = []; this.selectableNodeNames = []; this.selectedMesh = null; this.selectionFades.clear();
     if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
     if (this.outlinePass) this.outlinePass.selectedObjects = [];

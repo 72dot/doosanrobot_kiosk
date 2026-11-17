@@ -25,6 +25,19 @@ import { handEngine } from './hand-engine';
 const toRad = (deg: number) => deg * (Math.PI / 180);
 const toDeg = (rad: number) => rad * (180 / Math.PI);
 
+export interface RenderStatsData {
+  fps: number;
+  frameTime: number;
+  triangles: number;
+  calls: number;
+  geometries: number;
+  textures: number;
+  programs: number;
+  lines: number;
+  points: number;
+  resolution: string;
+}
+
 function hexToSRGBVector(hex: string): THREE.Vector3 {
   const cleanHex = hex.replace('#', '').trim();
   if (cleanHex.length === 3) {
@@ -176,8 +189,8 @@ class HighPerfDynamicHose {
 
     this.mesh = new THREE.Mesh(this.geometry, options.material);
     this.mesh.name = options.name;
-    this.mesh.castShadow = true;
-    this.mesh.receiveShadow = true;
+    this.mesh.castShadow = false;
+    this.mesh.receiveShadow = false;
     this.mesh.frustumCulled = false;
 
     // 첫 프레임 정점 정렬 수행
@@ -185,6 +198,11 @@ class HighPerfDynamicHose {
   }
 
   private updateCurveControlPoints(): void {
+    // 앵커들의 부모 계층만 국소적으로 월드 행렬 갱신 (전체 씬 그래프 순회 방지)
+    this.rootModel.updateWorldMatrix(true, false);
+    this.anchorStart.updateWorldMatrix(true, false);
+    this.anchorEnd.updateWorldMatrix(true, false);
+
     // rootModel(gltf.scene) 기준 로컬 변환 행렬 계산 (블렌더 원본 미터 단위 유지)
     this.invRootMatrix.copy(this.rootModel.matrixWorld).invert();
     this.relMatrixStart.multiplyMatrices(this.invRootMatrix, this.anchorStart.matrixWorld);
@@ -327,6 +345,11 @@ class ThreeEngine {
   handScene = new THREE.Scene();
   handCamera = new THREE.PerspectiveCamera(45, 1, 0.01, 50);
   lastRenderTime = performance.now();
+  lastStatsTime = 0;
+  fpsFrameCount = 0;
+  fpsLastCalcTime = performance.now();
+  currentFPS = 60;
+  currentFrameTime = 16.6;
   mixer: THREE.AnimationMixer | null = null;
 
   CATALOG_DATA: any[] = [];
@@ -408,8 +431,8 @@ class ThreeEngine {
     const keyLight = new THREE.DirectionalLight(0xffffff, 2.8);
     keyLight.position.set(6, 8, 6);
     keyLight.castShadow = true;
-    keyLight.shadow.mapSize.width = 4096;
-    keyLight.shadow.mapSize.height = 4096;
+    keyLight.shadow.mapSize.width = 2048;
+    keyLight.shadow.mapSize.height = 2048;
     keyLight.shadow.bias = -0.00005;
     keyLight.shadow.normalBias = 0.035;
     keyLight.shadow.camera.near = 0.5;
@@ -588,7 +611,7 @@ class ThreeEngine {
     // ====================================================
     this.viewerComposer = new PPComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
-      multisampling: 4
+      multisampling: 2
     });
     const viewerRenderPass = new PPRenderPass(this.scene, this.camera);
     this.viewerComposer.addPass(viewerRenderPass);
@@ -614,6 +637,10 @@ class ThreeEngine {
     this.handCamera.position.set(0, 0, 2.0);
     this.handCamera.updateProjectionMatrix();
     handEngine.init(this.handScene, this.handCamera);
+
+    if (typeof window !== 'undefined') {
+      (window as any).threeEngine = this;
+    }
 
     this.startLoop();
   }
@@ -973,7 +1000,6 @@ class ThreeEngine {
    */
   updateDynamicHoses() {
     if (this.dynamicHoses.length === 0 || !this.currentModelRoot) return;
-    this.currentModelRoot.updateMatrixWorld(true);
     for (let i = 0; i < this.dynamicHoses.length; i++) {
       this.dynamicHoses[i].update();
     }
@@ -1090,6 +1116,15 @@ class ThreeEngine {
     const delta = (nowTime - this.lastRenderTime) / 1000;
     this.lastRenderTime = nowTime;
 
+    this.fpsFrameCount++;
+    const fpsElapsed = nowTime - this.fpsLastCalcTime;
+    if (fpsElapsed >= 300) {
+      this.currentFPS = Math.round((this.fpsFrameCount * 1000) / fpsElapsed);
+      this.currentFrameTime = Math.round(delta * 1000 * 10) / 10;
+      this.fpsFrameCount = 0;
+      this.fpsLastCalcTime = nowTime;
+    }
+
     if (Math.abs(this.camera.fov - this.targetFOV) > 0.1) { this.camera.fov += (this.targetFOV - this.camera.fov) * 0.1; this.camera.updateProjectionMatrix(); }
     if (!this.isIntroAnimating) { this.camera.position.lerp(this.targetCamPos, 0.1); }
 
@@ -1159,6 +1194,31 @@ class ThreeEngine {
       this.renderer.clearDepth();
       this.renderer.render(this.handScene, this.handCamera);
     }
+
+    if (nowTime - this.lastStatsTime > 2000 && this.renderer && typeof window !== 'undefined') {
+      this.lastStatsTime = nowTime;
+      (window as any).__renderStats = this.getRenderStats();
+    }
+  }
+
+  getRenderStats(): RenderStatsData {
+    const info = this.renderer?.info;
+    const dpr = typeof window !== 'undefined' ? (window.devicePixelRatio || 1) : 1;
+    const w = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 0;
+
+    return {
+      fps: this.currentFPS,
+      frameTime: this.currentFrameTime,
+      triangles: info?.render.triangles ?? 0,
+      calls: info?.render.calls ?? 0,
+      geometries: info?.memory.geometries ?? 0,
+      textures: info?.memory.textures ?? 0,
+      programs: (info as any)?.programs?.length ?? 0,
+      lines: info?.render.lines ?? 0,
+      points: info?.render.points ?? 0,
+      resolution: `${w}x${h} (${Math.round(dpr * 10) / 10}x)`
+    };
   }
 
   // Utils for animations

@@ -46,6 +46,10 @@ interface ViewerState {
   isPerspectiveOverridden: boolean;
   setPerspective: (isPerspective: boolean, isUserOverride?: boolean) => void;
   togglePerspective: () => void;
+
+  isRenderStatusOpen: boolean;
+  setRenderStatusOpen: (isOpen: boolean) => void;
+  toggleRenderStatus: () => void;
 }
 
 export const useViewerStore = create<ViewerState>((set) => ({
@@ -106,5 +110,9 @@ export const useViewerStore = create<ViewerState>((set) => ({
   togglePerspective: () => set((state) => ({
     isPerspective: !state.isPerspective,
     isPerspectiveOverridden: true
-  }))
+  })),
+
+  isRenderStatusOpen: false,
+  setRenderStatusOpen: (isOpen) => set({ isRenderStatusOpen: isOpen }),
+  toggleRenderStatus: () => set((state) => ({ isRenderStatusOpen: !state.isRenderStatusOpen }))
 }));

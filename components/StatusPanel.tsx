@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useViewerStore } from '../store/useViewerStore';
 import { TextScramble } from '../lib/text-scramble';
+import { threeEngine, RenderStatsData } from '../lib/three-engine';
 
 const toDeg = (rad: number) => (rad * 180 / Math.PI);
 
@@ -11,8 +12,11 @@ export function StatusPanel() {
     appState, 
     targetRotationX, targetRotationY, targetRotationZ,
     targetZoomPercent, selectedPart, 
-    gestureModeStr, gestureLeftStr, gestureRightStr 
+    gestureModeStr, gestureLeftStr, gestureRightStr,
+    isRenderStatusOpen, toggleRenderStatus
   } = useViewerStore();
+
+  const [renderStats, setRenderStats] = useState<RenderStatsData | null>(null);
 
   const partRef = useRef<HTMLSpanElement>(null);
   const modeRef = useRef<HTMLSpanElement>(null);
@@ -20,6 +24,27 @@ export function StatusPanel() {
   const rightRef = useRef<HTMLSpanElement>(null);
 
   const scramblers = useRef<{ part?: TextScramble, mode?: TextScramble, left?: TextScramble, right?: TextScramble }>({});
+
+  // 'r' 키(및 ㄱ 한타) 토글 리스너
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'KeyR' || e.key === 'r' || e.key === 'R' || e.key === 'ㄱ' || e.key === 'ㄲ') {
+        toggleRenderStatus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [toggleRenderStatus]);
+
+  // RENDER STATUS 열려있을 때 150ms마다 통계 갱신
+  useEffect(() => {
+    if (!isRenderStatusOpen) return;
+    setRenderStats(threeEngine.getRenderStats());
+    const timer = setInterval(() => {
+      setRenderStats(threeEngine.getRenderStats());
+    }, 150);
+    return () => clearInterval(timer);
+  }, [isRenderStatusOpen]);
 
   useEffect(() => {
     if (modeRef.current && !scramblers.current.mode) scramblers.current.mode = new TextScramble(modeRef.current);
@@ -84,6 +109,59 @@ export function StatusPanel() {
           <span className="material-symbols-outlined">question_mark</span> <span className="relative top-[1px]">HELP</span> <span className="material-symbols-outlined pl-[3px]">hand_gesture</span>
         </div>
       </div>
+
+      {/* 우측 하단 렌더링 성능 모니터링 창 (R 키로 토글, 기본값: 숨김) */}
+      {isRenderStatusOpen && renderStats && (
+        <div id="render-status" className="absolute bottom-[30px] right-[30px] text-[var(--color1)] text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)] animate-fade-in"
+             style={{ background: 'linear-gradient(135deg, rgba(235, 245, 255, 0.3) 0%, rgba(255, 255, 255, 0.2) 50%, rgba(235, 255, 245, 0.3) 100%)', backdropFilter: 'blur(10px) saturate(1.2)' }}>
+          <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] flex justify-between items-center">
+            <span>RENDER STATUS</span>
+            <span className="text-[0.6rem] text-[var(--color4)]/80 font-normal">Toggle [R]</span>
+          </span>
+          <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">FPS</span>
+              <span className={`font-bold ${renderStats.fps >= 50 ? 'text-[#00a141]' : renderStats.fps >= 30 ? 'text-amber-500' : 'text-red-500'}`}>
+                {renderStats.fps}
+              </span> FPS
+            </div>
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Frame Time</span>
+              <span>{renderStats.frameTime}</span> ms
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Triangles</span>
+              <span className="font-mono">{renderStats.triangles.toLocaleString()}</span>
+            </div>
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Calls</span>
+              <span className="font-mono">{renderStats.calls}</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Geometries</span>
+              <span className="font-mono">{renderStats.geometries}</span>
+            </div>
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Textures</span>
+              <span className="font-mono">{renderStats.textures}</span>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-[5px]">
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Shaders</span>
+              <span className="font-mono">{renderStats.programs}</span>
+            </div>
+            <div>
+              <span className="label text-[var(--color4)] mr-[5px]">Resolution</span>
+              <span className="text-[0.62rem]">{renderStats.resolution}</span>
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

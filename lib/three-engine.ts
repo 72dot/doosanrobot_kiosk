@@ -52,29 +52,6 @@ function hexToSRGBVector(hex: string): THREE.Vector3 {
   return new THREE.Vector3(r, g, b);
 }
 
-function axisStringToVector(axisStr = 'y', target = new THREE.Vector3()): THREE.Vector3 {
-  const clean = axisStr.trim().toLowerCase();
-  switch (clean) {
-    case 'x':
-    case '+x':
-      return target.set(1, 0, 0);
-    case '-x':
-      return target.set(-1, 0, 0);
-    case 'y':
-    case '+y':
-      return target.set(0, 1, 0);
-    case '-y':
-      return target.set(0, -1, 0);
-    case 'z':
-    case '+z':
-      return target.set(0, 0, 1);
-    case '-z':
-      return target.set(0, 0, -1);
-    default:
-      return target.set(0, 1, 0);
-  }
-}
-
 /**
  * GC(가비지 컬렉션) 0바이트 고성능 실시간 베지어 튜브 클래스
  * rootModel(gltf.scene) 로컬 좌표계에서 연산하여 블렌더 단위(m) 반지름과 1:1 매칭됨
@@ -91,10 +68,12 @@ class HighPerfDynamicHose {
   private radius: number;
   private radialSegments: number;
   private tension: number;
+  private startTension: number;
+  private endTension: number;
 
-  private localAxisStart = new THREE.Vector3();
-  private localAxisEnd = new THREE.Vector3();
-  private localRefAxis = new THREE.Vector3();
+  private localAxisStart = new THREE.Vector3(0, 1, 0);
+  private localAxisEnd = new THREE.Vector3(0, 1, 0);
+  private localRefAxis = new THREE.Vector3(1, 0, 0);
 
   private posAttr: THREE.BufferAttribute;
   private normAttr: THREE.BufferAttribute;
@@ -130,8 +109,8 @@ class HighPerfDynamicHose {
     tubularSegments?: number;
     radialSegments?: number;
     tension?: number;
-    startAxis?: string;
-    endAxis?: string;
+    startTension?: number;
+    endTension?: number;
   }) {
     this.rootModel = options.rootModel;
     this.anchorStart = options.anchorStart;
@@ -140,16 +119,8 @@ class HighPerfDynamicHose {
     this.tubularSegments = options.tubularSegments ?? 32;
     this.radialSegments = options.radialSegments ?? 16;
     this.tension = options.tension ?? 0.45;
-
-    axisStringToVector(options.startAxis ?? 'y', this.localAxisStart);
-    axisStringToVector(options.endAxis ?? 'y', this.localAxisEnd);
-
-    // 시작 단면의 비틀림(Twist) 점프를 막기 위한 기준 수직축 설정
-    if (Math.abs(this.localAxisStart.x) < 0.9) {
-      this.localRefAxis.set(1, 0, 0);
-    } else {
-      this.localRefAxis.set(0, 0, 1);
-    }
+    this.startTension = options.startTension ?? this.tension;
+    this.endTension = options.endTension ?? this.tension;
 
     this.curve = new THREE.CubicBezierCurve3(
       new THREE.Vector3(),
@@ -203,7 +174,7 @@ class HighPerfDynamicHose {
     this.anchorStart.updateWorldMatrix(true, false);
     this.anchorEnd.updateWorldMatrix(true, false);
 
-    // rootModel(gltf.scene) 기준 로컬 변환 행렬 계산 (블렌더 원본 미터 단위 유지)
+    // rootModel(gltf.scene) 기준 로컬 변환 행렬 계산
     this.invRootMatrix.copy(this.rootModel.matrixWorld).invert();
     this.relMatrixStart.multiplyMatrices(this.invRootMatrix, this.anchorStart.matrixWorld);
     this.relMatrixEnd.multiplyMatrices(this.invRootMatrix, this.anchorEnd.matrixWorld);
@@ -218,11 +189,12 @@ class HighPerfDynamicHose {
     this.refStart.copy(this.localRefAxis).transformDirection(this.relMatrixStart);
 
     const dist = this.vStart.distanceTo(this.vEnd);
-    const handleLength = Math.max(dist * this.tension, this.radius * 0.5);
+    const handleLengthStart = Math.max(dist * this.startTension, this.radius * 0.5);
+    const handleLengthEnd = Math.max(dist * this.endTension, this.radius * 0.5);
 
     this.curve.v0.copy(this.vStart);
-    this.curve.v1.copy(this.vStart).addScaledVector(this.dirStart, handleLength);
-    this.curve.v2.copy(this.vEnd).addScaledVector(this.dirEnd, handleLength);
+    this.curve.v1.copy(this.vStart).addScaledVector(this.dirStart, handleLengthStart);
+    this.curve.v2.copy(this.vEnd).addScaledVector(this.dirEnd, handleLengthEnd);
     this.curve.v3.copy(this.vEnd);
   }
 
@@ -276,18 +248,24 @@ class HighPerfDynamicHose {
     let ptr = 0;
 
     for (let i = 0; i <= segments; i++) {
-      this.curve.getPointAt(i / segments, this.pCurr);
+      const u = i / segments;
+      this.curve.getPointAt(u, this.pCurr);
 
-      const N = this.normals[i];
-      const B = this.binormals[i];
+      const Nx = this.normals[i].x;
+      const Ny = this.normals[i].y;
+      const Nz = this.normals[i].z;
+
+      const Bx = this.binormals[i].x;
+      const By = this.binormals[i].y;
+      const Bz = this.binormals[i].z;
 
       for (let j = 0; j <= radial; j++) {
         const cos = this.cosTable[j];
         const sin = this.sinTable[j];
 
-        let nx = cos * N.x + sin * B.x;
-        let ny = cos * N.y + sin * B.y;
-        let nz = cos * N.z + sin * B.z;
+        let nx = cos * Nx + sin * Bx;
+        let ny = cos * Ny + sin * By;
+        let nz = cos * Nz + sin * Bz;
 
         const invLen = 1 / Math.hypot(nx, ny, nz);
         nx *= invLen;
@@ -974,7 +952,7 @@ class ThreeEngine {
         continue;
       }
 
-      const defaultAxis = itemOverride.axis || cableConfig.axis || 'y';
+      const baseTension = Number(itemOverride.tension ?? cableConfig.tension ?? 0.45);
 
       const hose = new HighPerfDynamicHose({
         name: `${hoseId}_mesh`,
@@ -985,9 +963,9 @@ class ThreeEngine {
         radius: Number(itemOverride.radius ?? cableConfig.radius ?? 0.04),
         tubularSegments: Number(itemOverride.tubularSegments ?? cableConfig.tubularSegments ?? 32),
         radialSegments: Number(itemOverride.radialSegments ?? cableConfig.radialSegments ?? 16),
-        tension: Number(itemOverride.tension ?? cableConfig.tension ?? 0.45),
-        startAxis: itemOverride.startAxis || defaultAxis,
-        endAxis: itemOverride.endAxis || defaultAxis
+        tension: baseTension,
+        startTension: itemOverride.startTension !== undefined ? Number(itemOverride.startTension) : baseTension,
+        endTension: itemOverride.endTension !== undefined ? Number(itemOverride.endTension) : baseTension
       });
 
       model.add(hose.mesh);

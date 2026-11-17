@@ -6,11 +6,10 @@ export interface CableItemConfig {
   end?: string;
   radius?: number;
   tension?: number;
+  startTension?: number;
+  endTension?: number;
   tubularSegments?: number;
   radialSegments?: number;
-  axis?: string;
-  startAxis?: string;
-  endAxis?: string;
 }
 
 export interface CablesConfig {
@@ -22,7 +21,6 @@ export interface CablesConfig {
   tubularSegments: number;
   radialSegments: number;
   tension: number;
-  axis: string;
   items?: CableItemConfig[];
 }
 
@@ -35,7 +33,6 @@ export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   tubularSegments: 32,
   radialSegments: 16,
   tension: 0.45,
-  axis: 'y',
   items: []
 };
 

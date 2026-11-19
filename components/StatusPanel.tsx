@@ -65,9 +65,9 @@ export function StatusPanel() {
     return () => clearInterval(timer);
   }, [isRenderStatusOpen]);
 
-  // VIEWER 모드에서 관절 각도 및 충돌 텔레메트리 100ms 주기 동기화
+  // VIEWER 모드에서 관절 각도 및 충돌 텔레메트리 100ms 주기 동기화 (HUD 열림 여부와 무관하게 항상 동기화)
   useEffect(() => {
-    if (appState !== 'VIEWER' || !isJointHudOpen) return;
+    if (appState !== 'VIEWER') return;
     const syncTelemetry = () => {
       setJointTelemetry({ ...threeEngine.jointTelemetry });
       setCollisionPair(threeEngine.lastCollisionPair);
@@ -77,7 +77,7 @@ export function StatusPanel() {
     syncTelemetry();
     const timer = setInterval(syncTelemetry, 100);
     return () => clearInterval(timer);
-  }, [appState, isJointHudOpen]);
+  }, [appState]);
 
   useEffect(() => {
     if (modeRef.current && !scramblers.current.mode) scramblers.current.mode = new TextScramble(modeRef.current);
@@ -130,6 +130,22 @@ export function StatusPanel() {
   const focusJointIds = ['upper_joint', 'arm_frame_joint', 'hand_joint', 'lower_joint', 'arm_pipe_joint'];
   const jointList = focusJointIds.map(id => jointTelemetry[id]).filter(Boolean);
 
+  // 로봇 관절 상태 판별: COLLISION(물리 접촉) > LIMIT(각도 제한 도달) > SAFE(안전)
+  const robotStatus: 'SAFE' | 'LIMIT' | 'COLLISION' = (() => {
+    if (collisionPair || Object.values(jointTelemetry).some(t => t.isColliding)) {
+      return 'COLLISION';
+    }
+    const selectedJointId = selectedPart && selectedPart !== 'Ready'
+      ? `${selectedPart.toLowerCase().replace(/ /g, '_')}_joint`
+      : null;
+    if (selectedJointId && jointTelemetry[selectedJointId]) {
+      if (jointTelemetry[selectedJointId].isLimitReached) return 'LIMIT';
+    } else if (Object.values(jointTelemetry).some(t => t.isLimitReached)) {
+      return 'LIMIT';
+    }
+    return 'SAFE';
+  })();
+
   return (
     <>
       <div id="robot-values" className="absolute bottom-[30px] left-[30px] text-[var(--color1)] text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)]" 
@@ -145,7 +161,37 @@ export function StatusPanel() {
             </div>
             <div id="robot-col" className="grid grid-cols-[1fr_1fr_1fr] gap-[5px] mb-[10px]">
               <div><span className="label text-[var(--color4)] mr-[5px]">ZOOM</span><span>{Math.round(targetZoomPercent)}</span>%</div>
-              <div className="col-span-2"><span className="label text-[var(--color4)] mr-[5px]">PARTS</span><span ref={partRef}>Ready</span></div>
+              <div><span className="label text-[var(--color4)] mr-[5px]">PARTS</span><span ref={partRef}>Ready</span></div>
+              <div>
+                <span 
+                  className="px-[7px] py-[1.5px] rounded-[4px] font-bold text-[0.65rem] tracking-wider flex items-center gap-[4.5px] transition-all duration-200"
+                  style={{
+                    width: 'fit-content',
+                    backgroundColor: robotStatus === 'COLLISION' 
+                      ? 'rgba(255, 59, 48, 0.22)' 
+                      : (robotStatus === 'LIMIT' ? 'rgba(255, 159, 10, 0.22)' : 'rgba(0, 161, 65, 0.22)'),
+                    color: robotStatus === 'COLLISION' 
+                      ? '#ff453a' 
+                      : (robotStatus === 'LIMIT' ? '#ff9f0a' : '#00a141'),
+                    border: `1px solid ${robotStatus === 'COLLISION' 
+                      ? 'rgba(255, 69, 58, 0.6)' 
+                      : (robotStatus === 'LIMIT' ? 'rgba(255, 159, 10, 0.6)' : 'rgba(0, 161, 65, 0.6)')}`
+                  }}
+                >
+                  <span 
+                    className="w-[5px] h-[5px] rounded-full inline-block"
+                    style={{
+                      backgroundColor: robotStatus === 'COLLISION' 
+                        ? '#ff453a' 
+                        : (robotStatus === 'LIMIT' ? '#ff9f0a' : '#00a141'),
+                      boxShadow: `0 0 6px ${robotStatus === 'COLLISION' 
+                        ? '#ff453a' 
+                        : (robotStatus === 'LIMIT' ? '#ff9f0a' : '#00a141')}`
+                    }}
+                  />
+                  {robotStatus}
+                </span>
+              </div>
             </div>
           </>
         )}

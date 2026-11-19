@@ -24,6 +24,80 @@ export interface CablesConfig {
   items?: CableItemConfig[];
 }
 
+export interface JointConstraintRef {
+  src: (number | string)[];
+  dst: (number | string)[];
+}
+
+export interface JointConstraintRule {
+  target: string;
+  minRef?: JointConstraintRef;
+  maxRef?: JointConstraintRef;
+}
+
+export interface JointConfigItem {
+  id: string;
+  axis: 'x' | 'y' | 'z';
+  limits: [number | string, number | string] | null;
+  /** (선택) 레거시 단일 제약 — 물리 충돌(BVH) 사용 시 생략 가능 */
+  constraint?: JointConstraintRule;
+  /** (선택) 다중 축 제약 — 물리 충돌(BVH) 사용 시 생략 가능 */
+  constraints?: JointConstraintRule[];
+}
+
+export interface CollisionConfig {
+  /** 파츠 간 실시간 물리 충돌(BVH) 정지 활성화 여부 */
+  enabled: boolean;
+  /**
+   * 직접 연결된 인접 부모-자식 관절 쌍(예: upper↔lower, arm_frame↔upper)은
+   * 단일 축 limits로 제어하고 BVH 충돌 검사에서 제외할지 여부 (true 권장: 베어링/플랜지 허위 잠김 방지)
+   */
+  ignoreAdjacentPairs: boolean;
+  /**
+   * 초기 기본 자세(0°)에서 이미 맞닿아 있는 미세 겹침 삼각형을 자동 마스킹할지 여부
+   */
+  autoMaskHingeSeam: boolean;
+  /** 큰 각도 이동 시 중간 관통(Tunneling)을 막기 위한 스위프 검사 간격(도) */
+  sweepStepDeg: number;
+  /** 충돌 발생 시 접촉 임계 각도를 찾기 위한 이진 탐색(Binary Search) 반복 횟수 */
+  binarySearchSteps: number;
+  /** 충돌 감지 후 시각적 겹침을 방지하기 위한 미세 안전 여유각(도) */
+  safetyMarginDeg: number;
+  /** 상호 회전 제한(constraint)이 JSON에 있을 때 타 축을 함께 밀어낼지 여부 */
+  cascadingAutoClamp: boolean;
+  /** 기본 각도 제한(limits) 도달 시 조인트 링 색상 */
+  limitReachColor: string;
+  /** 물리적 파츠 접촉(BVH 충돌) 정지 시 조인트 링 색상 */
+  collisionStopColor: string;
+  /**
+   * 물리 충돌을 검사할 비인접 파츠 쌍 목록 ([관절A, 관절B])
+   * (인접 관절은 각 축 JSON limits로 제어)
+   */
+  pairs?: [string, string][];
+}
+
+export interface StatusHudConfig {
+  /** 화면 우측 상단 실시간 각도 Status & 캘리브레이션 HUD 표시 여부 */
+  enabled: boolean;
+  /** 단축키(F2)로 HUD 표시/숨김 토글 허용 여부 */
+  allowHotkeyToggle: boolean;
+}
+
+export interface JointTelemetry {
+  id: string;
+  label: string;
+  axis: 'x' | 'y' | 'z';
+  currentDeg: number;
+  targetDeg: number;
+  baseLimits: [number, number] | null;
+  dynamicLimits: [number, number] | null;
+  recordedMin: number;
+  recordedMax: number;
+  isLimitReached: boolean;
+  isColliding: boolean;
+  collidingWith: string | null;
+}
+
 export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   enabled: false,
   count: 0,
@@ -34,6 +108,36 @@ export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   radialSegments: 16,
   tension: 0.45,
   items: []
+};
+
+export const DEFAULT_COLLISION_CONFIG: CollisionConfig = {
+  enabled: true,
+  ignoreAdjacentPairs: true,
+  autoMaskHingeSeam: true,
+  sweepStepDeg: 2.0,
+  binarySearchSteps: 8,
+  safetyMarginDeg: 0.3,
+  cascadingAutoClamp: true,
+  limitReachColor: '#ff9f0a',
+  collisionStopColor: '#ff3b30',
+  pairs: [
+    // 비인접 파츠 간 다축 자기충돌 쌍 (인접 관절은 각 축 JSON limits로 제어)
+    ['arm_frame_joint', 'lower_joint'],
+    ['arm_frame_joint', 'base_joint'],
+    ['arm_pipe_joint', 'lower_joint'],
+    ['arm_pipe_joint', 'base_joint'],
+    ['arm_pipe_joint', 'upper_joint'],
+    ['hand_joint', 'lower_joint'],
+    ['hand_joint', 'base_joint'],
+    ['hand_joint', 'upper_joint'],
+    ['hand_joint', 'arm_frame_joint'],
+    ['upper_joint', 'base_joint']
+  ]
+};
+
+export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
+  enabled: false,
+  allowHotkeyToggle: false
 };
 
 export const VIEWER_CONFIG = {
@@ -48,6 +152,8 @@ export const VIEWER_CONFIG = {
     base_plate: { enabled: true, target: "base_joint", radius: 1.0, color_inner: [0, 0, 0, 0.5], color_outer:[0, 0, 0, 0] },
     joint_rings: { enabled: true, color: "#00ad1d", radius: 0.35, tube: 0.02, opacity: 1.0 },
     cables: { ...DEFAULT_CABLES_CONFIG },
+    collision: { ...DEFAULT_COLLISION_CONFIG },
+    status_hud: { ...DEFAULT_STATUS_HUD_CONFIG },
     mediapipe: {
       connectors: { color: "#00ad1d", lineWidth: 4 },
       landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }

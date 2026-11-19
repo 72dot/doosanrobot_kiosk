@@ -406,7 +406,7 @@ export class AppController {
                 }
                 else if (threeEngine.selectedMesh && ((leftHandData && leftHandData.gesture === "Pointing_Up") || (rightHandData && rightHandData.gesture === "Pointing_Up"))) {
                     currentMode = "JOINT CTRL"; const activeHand = (rightHandData && rightHandData.gesture === "Pointing_Up") ? rightHandData : leftHandData;
-                    if (this.prevPointingPos !== null) { const dx = -(activeHand.pos.x - this.prevPointingPos.x); const dy = activeHand.pos.y - this.prevPointingPos.y; const deltaMove = (dx - dy) * 250.0; const jointId = threeEngine.selectedMesh.name + '_joint'; if (jointId) threeEngine.controlJointWithGesture(jointId, deltaMove); }
+                    if (this.prevPointingPos !== null) { const dx = -(activeHand.pos.x - this.prevPointingPos.x); const dy = activeHand.pos.y - this.prevPointingPos.y; const deltaMove = (dx - dy) * 250.0; const jointId = threeEngine.getSelectedJointId(); if (jointId) threeEngine.controlJointWithGesture(jointId, deltaMove); }
                     this.prevPointingPos = activeHand.pos; this.prevLeftPos = null; this.prevRightPos = null; this.prevHandDist = null;
                 }
                 else {

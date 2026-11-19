@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+import { OBB } from 'three/addons/math/OBB.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -17,13 +18,24 @@ import {
 } from 'postprocessing';
 import gsap from 'gsap';
 import { getDracoLoader } from './draco-loader';
-import { VIEWER_CONFIG, ASSETS_BASE_URL, DEFAULT_CABLES_CONFIG, CablesConfig, CableItemConfig } from './config';
+import {
+  VIEWER_CONFIG,
+  ASSETS_BASE_URL,
+  DEFAULT_CABLES_CONFIG,
+  DEFAULT_COLLISION_CONFIG,
+  CablesConfig,
+  CableItemConfig,
+  JointConfigItem,
+  JointConstraintRule,
+  JointTelemetry
+} from './config';
 import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
 import { useViewerStore } from '../store/useViewerStore';
 import { handEngine } from './hand-engine';
 
 const toRad = (deg: number) => deg * (Math.PI / 180);
 const toDeg = (rad: number) => rad * (180 / Math.PI);
+const roundDeg = (deg: number) => Math.round(deg * 10) / 10;
 
 export interface RenderStatsData {
   fps: number;
@@ -52,10 +64,283 @@ function hexToSRGBVector(hex: string): THREE.Vector3 {
   return new THREE.Vector3(r, g, b);
 }
 
+// ============================================================================
+// [물리 충돌 엔진] 로컬 삼각형 BVH + 정확한 OBB 변환 + 양방향 삼각형 교차 검사
+// ============================================================================
+interface BVHNode {
+  minX: number; minY: number; minZ: number;
+  maxX: number; maxY: number; maxZ: number;
+  left: number;
+  right: number;
+  triStart: number;
+  triCount: number;
+}
+
+class PartCollisionCollider {
+  public jointId: string;
+  public jointObj: THREE.Object3D;
+  public localBox = new THREE.Box3();
+  public localOBB = new OBB();
+  public worldOBB = new OBB();
+
+  public triVertices: Float32Array;
+  public triIndices: Uint32Array;
+  public nodes: BVHNode[] = [];
+  public triangleCount = 0;
+
+  private invJointMatrix = new THREE.Matrix4();
+  private meshToJointMatrix = new THREE.Matrix4();
+  private tempVecA = new THREE.Vector3();
+  private tempVecB = new THREE.Vector3();
+  private tempVecC = new THREE.Vector3();
+
+  constructor(jointId: string, jointObj: THREE.Object3D, meshes: THREE.Mesh[]) {
+    this.jointId = jointId;
+    this.jointObj = jointObj;
+
+    jointObj.updateWorldMatrix(true, false);
+    this.invJointMatrix.copy(jointObj.matrixWorld).invert();
+
+    let totalTriCount = 0;
+    for (const mesh of meshes) {
+      const geo = mesh.geometry;
+      if (!geo || !geo.attributes.position) continue;
+      totalTriCount += geo.index ? Math.floor(geo.index.count / 3) : Math.floor(geo.attributes.position.count / 3);
+    }
+    // BVH 탐색은 O(log N)이므로 60,000 삼각형까지는 100% 무손실 유지 (큰 평면 삼각형 누락 방지)
+    const stride = Math.max(1, Math.ceil(totalTriCount / 60000));
+
+    const rawTris: number[] = [];
+    this.localBox.makeEmpty();
+
+    for (const mesh of meshes) {
+      const geo = mesh.geometry;
+      if (!geo || !geo.attributes.position) continue;
+      mesh.updateWorldMatrix(true, false);
+      this.meshToJointMatrix.multiplyMatrices(this.invJointMatrix, mesh.matrixWorld);
+
+      const pos = geo.attributes.position;
+      const index = geo.index;
+      const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+
+      for (let t = 0; t < triCount; t += stride) {
+        const i0 = index ? index.getX(t * 3) : t * 3;
+        const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+        const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+        this.tempVecA.fromBufferAttribute(pos, i0).applyMatrix4(this.meshToJointMatrix);
+        this.tempVecB.fromBufferAttribute(pos, i1).applyMatrix4(this.meshToJointMatrix);
+        this.tempVecC.fromBufferAttribute(pos, i2).applyMatrix4(this.meshToJointMatrix);
+
+        rawTris.push(
+          this.tempVecA.x, this.tempVecA.y, this.tempVecA.z,
+          this.tempVecB.x, this.tempVecB.y, this.tempVecB.z,
+          this.tempVecC.x, this.tempVecC.y, this.tempVecC.z
+        );
+        this.localBox.expandByPoint(this.tempVecA);
+        this.localBox.expandByPoint(this.tempVecB);
+        this.localBox.expandByPoint(this.tempVecC);
+      }
+    }
+
+    this.triVertices = new Float32Array(rawTris);
+    const numTris = this.triVertices.length / 9;
+    this.triangleCount = numTris;
+    this.triIndices = new Uint32Array(numTris);
+    for (let i = 0; i < numTris; i++) this.triIndices[i] = i;
+
+    if (!this.localBox.isEmpty()) {
+      this.localOBB.fromBox3(this.localBox);
+    }
+    if (numTris > 0) {
+      this.buildBVH(0, numTris);
+    }
+  }
+
+  /**
+   * Three.js 내장 OBB.applyMatrix4()는 center에 회전/스케일을 적용하지 않고
+   * 평행이동만 더하는 한계가 있어, 비원점 피벗 로봇 링크의 월드 OBB를 직접 정확히 계산
+   */
+  public updateWorldOBB(): void {
+    const m = this.jointObj.matrixWorld;
+    const e = m.elements;
+    const sx = Math.hypot(e[0], e[1], e[2]);
+    const sy = Math.hypot(e[4], e[5], e[6]);
+    const sz = Math.hypot(e[8], e[9], e[10]);
+
+    // 1. 중심점: 스케일 + 회전 + 평행이동 전체 변환
+    this.worldOBB.center.copy(this.localOBB.center).applyMatrix4(m);
+
+    // 2. 반지름: 양수 스케일 크기 적용 (음수 스케일 방어)
+    this.worldOBB.halfSize.set(
+      this.localOBB.halfSize.x * sx,
+      this.localOBB.halfSize.y * sy,
+      this.localOBB.halfSize.z * sz
+    );
+
+    // 3. 회전 기저: 스케일이 제거된 정규직교 3x3 행렬 (Matrix3.set은 row-major 입력)
+    const invSx = sx > 1e-8 ? 1.0 / sx : 0.0;
+    const invSy = sy > 1e-8 ? 1.0 / sy : 0.0;
+    const invSz = sz > 1e-8 ? 1.0 / sz : 0.0;
+    this.worldOBB.rotation.set(
+      e[0] * invSx, e[4] * invSy, e[8] * invSz,
+      e[1] * invSx, e[5] * invSy, e[9] * invSz,
+      e[2] * invSx, e[6] * invSy, e[10] * invSz
+    );
+  }
+
+  private buildBVH(start: number, count: number): number {
+    const nodeIdx = this.nodes.length;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+
+    for (let i = start; i < start + count; i++) {
+      const base = this.triIndices[i] * 9;
+      for (let v = 0; v < 9; v += 3) {
+        const x = this.triVertices[base + v];
+        const y = this.triVertices[base + v + 1];
+        const z = this.triVertices[base + v + 2];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+    }
+
+    const node: BVHNode = {
+      minX, minY, minZ, maxX, maxY, maxZ,
+      left: -1, right: -1,
+      triStart: start, triCount: count
+    };
+    this.nodes.push(node);
+
+    if (count <= 6) return nodeIdx;
+
+    const extX = maxX - minX;
+    const extY = maxY - minY;
+    const extZ = maxZ - minZ;
+    const axis = extX >= extY && extX >= extZ ? 0 : (extY >= extZ ? 1 : 2);
+    const splitPos = axis === 0 ? (minX + maxX) * 0.5 : (axis === 1 ? (minY + maxY) * 0.5 : (minZ + maxZ) * 0.5);
+
+    let mid = start;
+    for (let i = start; i < start + count; i++) {
+      const base = this.triIndices[i] * 9;
+      const centroid = (this.triVertices[base + axis] + this.triVertices[base + 3 + axis] + this.triVertices[base + 6 + axis]) / 3;
+      if (centroid < splitPos) {
+        const tmp = this.triIndices[i];
+        this.triIndices[i] = this.triIndices[mid];
+        this.triIndices[mid] = tmp;
+        mid++;
+      }
+    }
+
+    if (mid === start || mid === start + count) {
+      mid = start + (count >> 1);
+    }
+
+    node.left = this.buildBVH(start, mid - start);
+    node.right = this.buildBVH(mid, start + count - mid);
+    return nodeIdx;
+  }
+
+  public dispose(): void {
+    this.nodes = [];
+  }
+}
+
 /**
- * GC(가비지 컬렉션) 0바이트 고성능 실시간 베지어 튜브 클래스
- * rootModel(gltf.scene) 로컬 좌표계에서 연산하여 블렌더 단위(m) 반지름과 1:1 매칭됨
+ * Zero-allocation 선분-삼각형 교차 판정 (Möller–Trumbore)
  */
+function segmentIntersectsTriangle(
+  sx: number, sy: number, sz: number,
+  ex: number, ey: number, ez: number,
+  v0x: number, v0y: number, v0z: number,
+  e1x: number, e1y: number, e1z: number,
+  e2x: number, e2y: number, e2z: number
+): boolean {
+  const dx = ex - sx, dy = ey - sy, dz = ez - sz;
+  const px = dy * e2z - dz * e2y;
+  const py = dz * e2x - dx * e2z;
+  const pz = dx * e2y - dy * e2x;
+  const det = e1x * px + e1y * py + e1z * pz;
+  if (Math.abs(det) < 1e-10) return false;
+
+  const invDet = 1.0 / det;
+  const tx = sx - v0x, ty = sy - v0y, tz = sz - v0z;
+  const u = (tx * px + ty * py + tz * pz) * invDet;
+  if (u < -1e-6 || u > 1.0 + 1e-6) return false;
+
+  const qx = ty * e1z - tz * e1y;
+  const qy = tz * e1x - tx * e1z;
+  const qz = tx * e1y - ty * e1x;
+  const v = (dx * qx + dy * qy + dz * qz) * invDet;
+  if (v < -1e-6 || u + v > 1.0 + 1e-6) return false;
+
+  const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+  return t >= -1e-6 && t <= 1.0 + 1e-6;
+}
+
+/**
+ * 양방향(Symmetric) 3D 삼각형-삼각형 교차 판정 (Zero-allocation)
+ * - B의 엣지 vs A 삼각형 + A의 엣지 vs B 삼각형 모두 검사하여
+ *   작은 삼각형이 넓은 평면 삼각형 중앙을 관통하는 경우도 100% 포착
+ */
+function trianglesIntersect(
+  ax0: number, ay0: number, az0: number,
+  ax1: number, ay1: number, az1: number,
+  ax2: number, ay2: number, az2: number,
+  bx0: number, by0: number, bz0: number,
+  bx1: number, by1: number, bz1: number,
+  bx2: number, by2: number, bz2: number
+): boolean {
+  const e1x = ax1 - ax0, e1y = ay1 - ay0, e1z = az1 - az0;
+  const e2x = ax2 - ax0, e2y = ay2 - ay0, e2z = az2 - az0;
+  const nax = e1y * e2z - e1z * e2y;
+  const nay = e1z * e2x - e1x * e2z;
+  const naz = e1x * e2y - e1y * e2x;
+  if (nax * nax + nay * nay + naz * naz < 1e-14) return false;
+
+  const db0 = (bx0 - ax0) * nax + (by0 - ay0) * nay + (bz0 - az0) * naz;
+  const db1 = (bx1 - ax0) * nax + (by1 - ay0) * nay + (bz1 - az0) * naz;
+  const db2 = (bx2 - ax0) * nax + (by2 - ay0) * nay + (bz2 - az0) * naz;
+  if ((db0 > 1e-7 && db1 > 1e-7 && db2 > 1e-7) || (db0 < -1e-7 && db1 < -1e-7 && db2 < -1e-7)) return false;
+
+  const f1x = bx1 - bx0, f1y = by1 - by0, f1z = bz1 - bz0;
+  const f2x = bx2 - bx0, f2y = by2 - by0, f2z = bz2 - bz0;
+  const nbx = f1y * f2z - f1z * f2y;
+  const nby = f1z * f2x - f1x * f2z;
+  const nbz = f1x * f2y - f1y * f2x;
+  if (nbx * nbx + nby * nby + nbz * nbz < 1e-14) return false;
+
+  const da0 = (ax0 - bx0) * nbx + (ay0 - by0) * nby + (az0 - bz0) * nbz;
+  const da1 = (ax1 - bx0) * nbx + (ay1 - by0) * nby + (az1 - bz0) * nbz;
+  const da2 = (ax2 - bx0) * nbx + (ay2 - by0) * nby + (az2 - bz0) * nbz;
+  if ((da0 > 1e-7 && da1 > 1e-7 && da2 > 1e-7) || (da0 < -1e-7 && da1 < -1e-7 && da2 < -1e-7)) return false;
+
+  // 1) B의 3개 엣지 vs 삼각형 A (A 평면을 가로지르는 엣지만 검사)
+  if (!((db0 > 1e-7 && db1 > 1e-7) || (db0 < -1e-7 && db1 < -1e-7))) {
+    if (segmentIntersectsTriangle(bx0, by0, bz0, bx1, by1, bz1, ax0, ay0, az0, e1x, e1y, e1z, e2x, e2y, e2z)) return true;
+  }
+  if (!((db1 > 1e-7 && db2 > 1e-7) || (db1 < -1e-7 && db2 < -1e-7))) {
+    if (segmentIntersectsTriangle(bx1, by1, bz1, bx2, by2, bz2, ax0, ay0, az0, e1x, e1y, e1z, e2x, e2y, e2z)) return true;
+  }
+  if (!((db2 > 1e-7 && db0 > 1e-7) || (db2 < -1e-7 && db0 < -1e-7))) {
+    if (segmentIntersectsTriangle(bx2, by2, bz2, bx0, by0, bz0, ax0, ay0, az0, e1x, e1y, e1z, e2x, e2y, e2z)) return true;
+  }
+
+  // 2) A의 3개 엣지 vs 삼각형 B (B 평면을 가로지르는 엣지만 검사)
+  if (!((da0 > 1e-7 && da1 > 1e-7) || (da0 < -1e-7 && da1 < -1e-7))) {
+    if (segmentIntersectsTriangle(ax0, ay0, az0, ax1, ay1, az1, bx0, by0, bz0, f1x, f1y, f1z, f2x, f2y, f2z)) return true;
+  }
+  if (!((da1 > 1e-7 && da2 > 1e-7) || (da1 < -1e-7 && da2 < -1e-7))) {
+    if (segmentIntersectsTriangle(ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, f1x, f1y, f1z, f2x, f2y, f2z)) return true;
+  }
+  if (!((da2 > 1e-7 && da0 > 1e-7) || (da2 < -1e-7 && da0 < -1e-7))) {
+    if (segmentIntersectsTriangle(ax2, ay2, az2, ax0, ay0, az0, bx0, by0, bz0, f1x, f1y, f1z, f2x, f2y, f2z)) return true;
+  }
+
+  return false;
+}
+
 class HighPerfDynamicHose {
   private rootModel: THREE.Object3D;
   private anchorStart: THREE.Object3D;
@@ -87,7 +372,6 @@ class HighPerfDynamicHose {
   private normals: THREE.Vector3[];
   private binormals: THREE.Vector3[];
 
-  // 재사용 행렬 및 벡터 (메모리 할당 방지)
   private invRootMatrix = new THREE.Matrix4();
   private relMatrixStart = new THREE.Matrix4();
   private relMatrixEnd = new THREE.Matrix4();
@@ -144,7 +428,6 @@ class HighPerfDynamicHose {
 
     this.updateCurveControlPoints();
 
-    // 최초 1회만 TubeGeometry를 생성하여 인덱스 및 UV 구조 확보
     this.geometry = new THREE.TubeGeometry(
       this.curve,
       this.tubularSegments,
@@ -164,17 +447,14 @@ class HighPerfDynamicHose {
     this.mesh.receiveShadow = false;
     this.mesh.frustumCulled = false;
 
-    // 첫 프레임 정점 정렬 수행
     this.update();
   }
 
   private updateCurveControlPoints(): void {
-    // 앵커들의 부모 계층만 국소적으로 월드 행렬 갱신 (전체 씬 그래프 순회 방지)
     this.rootModel.updateWorldMatrix(true, false);
     this.anchorStart.updateWorldMatrix(true, false);
     this.anchorEnd.updateWorldMatrix(true, false);
 
-    // rootModel(gltf.scene) 기준 로컬 변환 행렬 계산
     this.invRootMatrix.copy(this.rootModel.matrixWorld).invert();
     this.relMatrixStart.multiplyMatrices(this.invRootMatrix, this.anchorStart.matrixWorld);
     this.relMatrixEnd.multiplyMatrices(this.invRootMatrix, this.anchorEnd.matrixWorld);
@@ -185,7 +465,6 @@ class HighPerfDynamicHose {
     this.dirStart.copy(this.localAxisStart).transformDirection(this.relMatrixStart);
     this.dirEnd.copy(this.localAxisEnd).transformDirection(this.relMatrixEnd);
 
-    // 시작 앵커와 함께 회전하는 기준 축 (튜브 비틀림 스냅 현상 원천 방지)
     this.refStart.copy(this.localRefAxis).transformDirection(this.relMatrixStart);
 
     const dist = this.vStart.distanceTo(this.vEnd);
@@ -205,7 +484,6 @@ class HighPerfDynamicHose {
       this.curve.getTangentAt(i / segments, this.tangents[i]);
     }
 
-    // 앵커의 로컬 기준 축을 사용해 첫 세그먼트 Normal 결정 (연속성 보장)
     const t0 = this.tangents[0];
     this.normals[0].crossVectors(t0, this.refStart);
     if (this.normals[0].lengthSq() < 1e-6) {
@@ -216,7 +494,6 @@ class HighPerfDynamicHose {
     this.normals[0].normalize();
     this.binormals[0].crossVectors(t0, this.normals[0]).normalize();
 
-    // Parallel Transport Frame (Bishop Frame) 전파
     for (let i = 1; i <= segments; i++) {
       const prevT = this.tangents[i - 1];
       const currT = this.tangents[i];
@@ -302,7 +579,7 @@ class HighPerfDynamicHose {
 
 class ThreeEngine {
   scene = new THREE.Scene();
-  camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000); // aspect updated on resize
+  camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000);
   renderer!: THREE.WebGLRenderer;
   handRenderer: THREE.WebGLRenderer | null = null;
   menuComposer!: EffectComposer;
@@ -331,13 +608,32 @@ class ThreeEngine {
   mixer: THREE.AnimationMixer | null = null;
 
   CATALOG_DATA: any[] = [];
-  JOINT_CONFIG: any[] = [];
+  JOINT_CONFIG: JointConfigItem[] = [];
+  rawConfigVariables: Record<string, number> = {};
   loadedJoints: Record<string, THREE.Object3D> = {};
   jointRings: Record<string, THREE.Mesh> = {};
   logicalTargets: Record<string, number> = {};
   jointAnimations: Record<string, any> = {};
 
-  // 동적 케이블(튜브) 관리 프로퍼티
+  // ====================================================
+  // [관절 텔레메트리, 캘리브레이션 & 물리 충돌 프로퍼티]
+  // ====================================================
+  jointTelemetry: Record<string, JointTelemetry> = {};
+  partColliders: Record<string, PartCollisionCollider> = {};
+  activeCollisionPairs: [string, string][] = [];
+  pairMaskedTrianglesA = new Map<string, Set<number>>();
+  pairMaskedTrianglesB = new Map<string, Set<number>>();
+  isCalibrationBypass = false;
+  lastCollisionPair: [string, string] | null = null;
+
+  private statusHudEl: HTMLDivElement | null = null;
+  private statusHudVisible = true;
+  private keydownHandler: (e: KeyboardEvent) => void;
+  private bToAMatrix = new THREE.Matrix4();
+  private invAMatrix = new THREE.Matrix4();
+  private bvhStackA = new Int32Array(4096);
+  private bvhStackB = new Int32Array(4096);
+
   dynamicHoses: HighPerfDynamicHose[] = [];
   currentModelRoot: THREE.Object3D | null = null;
 
@@ -396,13 +692,9 @@ class ThreeEngine {
     this.scene.add(this.viewerLightGroup);
     this.scene.add(this.menuLightGroup);
 
-    // 카메라는 기본 0번(로봇)과 1번(메뉴) 레이어를 모두 보도록 설정
     this.camera.layers.enable(1);
     this.menuRaycaster.layers.set(1);
 
-    // ====================================================
-    // [1] 뷰어 모드 전용 조명 (로봇팔 Z=0 최적화 3점 조명 + 4K 타이트 섀도우)
-    // ====================================================
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.15);
     this.viewerLightGroup.add(ambientLight);
 
@@ -431,60 +723,54 @@ class ThreeEngine {
     rimLight.castShadow = false;
     this.viewerLightGroup.add(rimLight);
 
-    // ====================================================
-    // [2] 메뉴 모드 전용 조명 (정면 카드 Z=-2.0 조준 고휘도 크리스탈 글래스 조명 리그)
-    // ====================================================
-    // 1. 메뉴판 전체의 기본 명도를 시원하게 끌어올리는 전역 앰비언트 (4.0)
     const menuAmbient = new THREE.AmbientLight(0xffffff, 4.0);
     this.menuLightGroup.add(menuAmbient);
 
-    // 2. 정면 활성 카드(Z=-2.0)를 전면에서 강력하게 비추는 메인 주광 (7.5)
-    // 위치: (0, 1.2, 2.5) 카메라 바로 위에서 정면 카드(0, 0, -2)를 직격 조사
     const menuKeyLight = new THREE.DirectionalLight(0xffffff, 7.5);
     menuKeyLight.position.set(0, 1.2, 2.5);
     menuKeyLight.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuKeyLight);
     this.menuLightGroup.add(menuKeyLight.target);
 
-    // 3. 카드 상단 베벨 유리에 눈부신 엣지 광택을 내는 크리스탈 탑 림 라이트 (4.5)
     const menuTopRim = new THREE.DirectionalLight(0xffffff, 4.5);
     menuTopRim.position.set(0, 4.5, -0.5);
     menuTopRim.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuTopRim);
     this.menuLightGroup.add(menuTopRim.target);
 
-    // 4. 우측 보조광 (3.5)
     const menuRightFill = new THREE.DirectionalLight(0xffffff, 3.5);
     menuRightFill.position.set(4.0, 1.5, -0.5);
     menuRightFill.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuRightFill);
     this.menuLightGroup.add(menuRightFill.target);
 
-    // 5. 좌측 보조광 (3.5)
     const menuLeftFill = new THREE.DirectionalLight(0xffffff, 3.5);
     menuLeftFill.position.set(-4.0, 1.5, -0.5);
     menuLeftFill.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuLeftFill);
     this.menuLightGroup.add(menuLeftFill.target);
 
-    // 6. 하단 업라이트 (3.0) - 카드의 하단부와 텍스트 음영 완전 제거
     const menuBottomUp = new THREE.DirectionalLight(0xffffff, 3.0);
     menuBottomUp.position.set(0, -3.5, 0.0);
     menuBottomUp.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuBottomUp);
     this.menuLightGroup.add(menuBottomUp.target);
 
-    // 조명 객체들의 레이어를 0과 1 모두 활성화하여 레이어 격리 문제 원천 방지
     [menuAmbient, menuKeyLight, menuTopRim, menuRightFill, menuLeftFill, menuBottomUp].forEach(l => {
       l.layers.enable(0);
       l.layers.enable(1);
     });
 
-    // 초기 상태: 기본 MENU 모드이므로 메뉴 조명 켜짐, 뷰어 조명 꺼짐
     this.menuLightGroup.visible = true;
     this.viewerLightGroup.visible = false;
 
     this.resizeHandler = this.onWindowResize.bind(this);
+    this.keydownHandler = (e: KeyboardEvent) => {
+      if (e.key === 'F2' && VIEWER_CONFIG.visuals.status_hud?.allowHotkeyToggle !== false) {
+        e.preventDefault();
+        this.toggleStatusHud();
+      }
+    };
   }
 
   init(container: HTMLElement, handContainer?: HTMLElement | null) {
@@ -500,14 +786,14 @@ class ThreeEngine {
       antialias: false,
       stencil: false,
       depth: true,
-      alpha: true // 투명 배경 지원
+      alpha: true
     });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setClearColor(0x000000, 0.0); // 배경 알파를 0.0으로 클리어
+    this.renderer.setClearColor(0x000000, 0.0);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -517,17 +803,13 @@ class ThreeEngine {
       this.handRenderer.setSize(window.innerWidth, window.innerHeight);
       this.handRenderer.setPixelRatio(window.devicePixelRatio);
       this.handRenderer.outputColorSpace = THREE.SRGBColorSpace;
-      this.handRenderer.setClearColor(0x000000, 0); // 완전 투명 배경
+      this.handRenderer.setClearColor(0x000000, 0);
       handContainer.appendChild(this.handRenderer.domElement);
     }
 
-    // ====================================================
-    // [1] 메뉴 모드 전용 순정 Three.js 파이프라인 (크리스탈 글래스 광학 100% 보존)
-    // ====================================================
     const renderScene = new RenderPass(this.scene, this.camera);
     renderScene.clearAlpha = 0.0;
 
-    // 관절 틈새 및 오목한 구조의 깊은 음영을 위한 GTAOPass (32 샘플링으로 디더링 노이즈 뭉개짐 제거)
     this.gtaoPass = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
     this.gtaoPass.blendIntensity = 0.3;
@@ -541,11 +823,9 @@ class ThreeEngine {
 
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
 
-    // 배경과 격리된 조인트 링(발광 배수 2.2)의 선명한 블룸 효과
     const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
     if (this.bloomPass.blendMaterial) {
-      // 조인트 링 등의 발광 RGB는 가산하고, 배경 알파(0.0)는 보존하여 OutputPass에서 합성 가능하게 함
       this.bloomPass.blendMaterial.blending = THREE.CustomBlending;
       this.bloomPass.blendMaterial.blendEquation = THREE.AddEquation;
       this.bloomPass.blendMaterial.blendSrc = THREE.OneFactor;
@@ -554,7 +834,6 @@ class ThreeEngine {
       this.bloomPass.blendMaterial.blendDstAlpha = THREE.OneFactor;
     }
 
-    // OutputPass: 알파 채널 마스킹을 통해 CSS --color3 배경을 오차 없이 100% 합성
     this.outputPass = new OutputPass();
     const rawBgHex = typeof window !== 'undefined'
       ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
@@ -584,9 +863,6 @@ class ThreeEngine {
     this.menuComposer.addPass(this.bloomPass);
     this.menuComposer.addPass(this.outputPass);
 
-    // ====================================================
-    // [2] 뷰어 모드 전용 pmndrs/postprocessing 파이프라인 (다크 프린징 원천 박멸 및 가려진 은면 투과)
-    // ====================================================
     this.viewerComposer = new PPComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
       multisampling: 2
@@ -596,25 +872,28 @@ class ThreeEngine {
 
     const outlineConf = VIEWER_CONFIG.visuals.outline;
     this.viewerOutlineEffect = new PPOutlineEffect(this.scene, this.camera, {
-      blendFunction: BlendFunction.ALPHA, // 투명 배경에서 검은 번짐 방지 및 선명한 알파 합성
+      blendFunction: BlendFunction.ALPHA,
       edgeStrength: Number(outlineConf?.edgeStrength ?? 5.0),
       pulseSpeed: 0.0,
       visibleEdgeColor: new THREE.Color(outlineConf?.visibleEdgeColor || '#00a141').getHex(),
       hiddenEdgeColor: new THREE.Color(outlineConf?.hiddenEdgeColor || '#006529').getHex(),
-      kernelSize: KernelSize.VERY_LARGE, // VERY_LARGE: 넓고 부드러운 글로우 (VERY_SMALL=0 ~ HUGE=5)
+      kernelSize: KernelSize.VERY_LARGE,
       blur: true,
-      xRay: true // 가려진 은면 외곽선 투과 표시
+      xRay: true
     });
     const viewerEffectPass = new PPEffectPass(this.camera, this.viewerOutlineEffect);
     this.viewerComposer.addPass(viewerEffectPass);
     this.updateOutlineConfig();
 
     window.addEventListener('resize', this.resizeHandler);
+    window.addEventListener('keydown', this.keydownHandler);
 
     this.handCamera.aspect = window.innerWidth / window.innerHeight;
     this.handCamera.position.set(0, 0, 2.0);
     this.handCamera.updateProjectionMatrix();
     handEngine.init(this.handScene, this.handCamera);
+
+    this.initStatusHudDom();
 
     if (typeof window !== 'undefined') {
       (window as any).threeEngine = this;
@@ -626,6 +905,11 @@ class ThreeEngine {
   dispose() {
     if (this.animationId) cancelAnimationFrame(this.animationId);
     window.removeEventListener('resize', this.resizeHandler);
+    window.removeEventListener('keydown', this.keydownHandler);
+    if (this.statusHudEl && this.statusHudEl.parentNode) {
+      this.statusHudEl.parentNode.removeChild(this.statusHudEl);
+      this.statusHudEl = null;
+    }
     this.renderer?.dispose();
     this.handRenderer?.dispose();
     this.gtaoPass?.dispose();
@@ -781,7 +1065,6 @@ class ThreeEngine {
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
 
-      // 메뉴 카드가 0번/1번 조명을 모두 온전히 수광할 수 있도록 레이어 등록
       mesh.layers.enable(0);
       mesh.layers.enable(1);
 
@@ -799,7 +1082,6 @@ class ThreeEngine {
       new HDRLoader().setPath(VIEWER_CONFIG.envPath).load(VIEWER_CONFIG.envFile, (env) => {
         env.mapping = THREE.EquirectangularReflectionMapping;
         this.scene.environment = env;
-        // 환경광(IBL) 과다로 인해 섀도우가 씻겨나가지 않도록 강도 제어 (0.3)
         (this.scene as any).environmentIntensity = 0.3;
         onProgress(100);
         resolve();
@@ -809,9 +1091,10 @@ class ThreeEngine {
 
   resolveConfigVariables(data: any) {
     const vars = data?.variables;
+    this.rawConfigVariables = vars ? { ...vars } : {};
     const compute = (expr: string) => {
       if (!vars) return 0;
-      let processed = expr.replace(/\$([a-zA-Z0-9_]+)/g, (m, varName) => (vars[varName] === undefined) ? '0' : vars[varName]);
+      let processed = expr.replace(/\$([a-zA-Z0-9_]+)/g, (m, varName) => (vars[varName] === undefined) ? '0' : String(vars[varName]));
       try { return new Function('return ' + processed)(); } catch (e) { return 0; }
     };
     const traverse = (obj: any) => {
@@ -826,6 +1109,7 @@ class ThreeEngine {
     if (vars) {
       if (data.visuals) traverse(data.visuals);
       if (data.cables) traverse(data.cables);
+      if (data.collision) traverse(data.collision);
       if (data.joints) traverse(data.joints);
     }
 
@@ -834,29 +1118,48 @@ class ThreeEngine {
       if (data.visuals.joint_rings) Object.assign(VIEWER_CONFIG.visuals.joint_rings, data.visuals.joint_rings);
       if (data.visuals.debug !== undefined) VIEWER_CONFIG.visuals.debug = data.visuals.debug;
       if (data.visuals.cables) Object.assign(VIEWER_CONFIG.visuals.cables, data.visuals.cables);
+      if (data.visuals.collision) Object.assign(VIEWER_CONFIG.visuals.collision, data.visuals.collision);
+      if (data.visuals.status_hud) Object.assign(VIEWER_CONFIG.visuals.status_hud, data.visuals.status_hud);
     }
     if (data.cables) {
       Object.assign(VIEWER_CONFIG.visuals.cables, data.cables);
+    }
+    if (data.collision) {
+      Object.assign(VIEWER_CONFIG.visuals.collision, data.collision);
     }
 
     return data.joints || data;
   }
 
+  private normalizeConstraintTargetExpr(targetExpr: string): string {
+    return targetExpr
+      .split(/([+\-])/)
+      .map(token => {
+        const trimmed = token.trim();
+        if (!trimmed || trimmed === '+' || trimmed === '-') return trimmed;
+        return trimmed.endsWith('_joint') ? trimmed : `${trimmed}_joint`;
+      })
+      .join('');
+  }
+
   async loadJointConfig() {
-    // 모델 전환 시 이전 모델의 케이블 설정이 남지 않도록 기본값으로 초기화
     VIEWER_CONFIG.visuals.cables = { ...DEFAULT_CABLES_CONFIG, items: [] };
+    VIEWER_CONFIG.visuals.collision = {
+      ...DEFAULT_COLLISION_CONFIG,
+      pairs: DEFAULT_COLLISION_CONFIG.pairs ? [...DEFAULT_COLLISION_CONFIG.pairs] : []
+    };
 
     if (!VIEWER_CONFIG.configFile) return;
     try {
       const jsonRes = await fetch(`${VIEWER_CONFIG.modelPath}${VIEWER_CONFIG.configFile}?v=${Date.now()}`);
       if (!jsonRes.ok) throw new Error(`Config ${VIEWER_CONFIG.configFile} not found`);
       const rawData = await jsonRes.json();
-      let finalJointConfig = [];
+      let finalJointConfig: JointConfigItem[] = [];
       if (rawData.selection) {
         if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(rawData.selection.tint_color).getHex();
         if (rawData.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(rawData.selection.tint_alpha);
       }
-      if (rawData && (rawData.variables || rawData.visuals || rawData.cables)) {
+      if (rawData && (rawData.variables || rawData.visuals || rawData.cables || rawData.collision)) {
         finalJointConfig = this.resolveConfigVariables(rawData);
       } else if (Array.isArray(rawData)) {
         finalJointConfig = rawData;
@@ -865,10 +1168,27 @@ class ThreeEngine {
       }
 
       if (finalJointConfig && finalJointConfig.length > 0) {
-        finalJointConfig.forEach((joint: any) => {
-          if (joint.id !== undefined) { joint.id = String(joint.id); if (!joint.id.endsWith('_joint')) { joint.id = joint.id + '_joint'; } }
-          if (joint.constraint && joint.constraint.target !== undefined) { joint.constraint.target = String(joint.constraint.target); if (!joint.constraint.target.endsWith('_joint')) { joint.constraint.target = joint.constraint.target + '_joint'; } }
+        finalJointConfig.forEach((joint: JointConfigItem) => {
+          if (joint.id !== undefined) {
+            joint.id = String(joint.id);
+            if (!joint.id.endsWith('_joint')) joint.id = `${joint.id}_joint`;
+          }
+          const rules: JointConstraintRule[] = [];
+          if (joint.constraint && joint.constraint.target !== undefined) {
+            joint.constraint.target = this.normalizeConstraintTargetExpr(String(joint.constraint.target));
+            rules.push(joint.constraint);
+          }
+          if (Array.isArray(joint.constraints)) {
+            joint.constraints.forEach(rule => {
+              if (rule && rule.target !== undefined) {
+                rule.target = this.normalizeConstraintTargetExpr(String(rule.target));
+                rules.push(rule);
+              }
+            });
+          }
+          joint.constraints = rules;
         });
+
         this.JOINT_CONFIG = finalJointConfig;
         this.selectableNodeNames = this.JOINT_CONFIG.map(joint => joint.id.replace('_joint', ''));
       }
@@ -878,9 +1198,6 @@ class ThreeEngine {
     }
   }
 
-  /**
-   * 모델 내에서 'HD.cable' (또는 설정된 재질명 / *_cable 메쉬의 재질)을 찾아 복제 반환
-   */
   extractCableMaterial(model: THREE.Object3D, targetMatName = 'HD.cable'): THREE.MeshStandardMaterial {
     let foundMat: any = null;
     let fallbackCableMeshMat: any = null;
@@ -902,7 +1219,6 @@ class ThreeEngine {
     const source: any = foundMat || fallbackCableMeshMat;
     if (source) {
       const cloned = source.clone() as THREE.MeshStandardMaterial;
-      // TubeGeometry에는 color 버텍스 어트리뷰트가 없으므로 vertexColors 비활성화
       if (cloned.vertexColors) {
         cloned.vertexColors = false;
       }
@@ -911,7 +1227,6 @@ class ThreeEngine {
       return cloned;
     }
 
-    // 폴백 기본 케이블 재질
     return new THREE.MeshStandardMaterial({
       name: targetMatName,
       color: 0x1a1a1a,
@@ -921,9 +1236,6 @@ class ThreeEngine {
     });
   }
 
-  /**
-   * 로봇모델명.json의 cables 설정 및 hoseN_start / hoseN_end 규칙에 따라 동적 튜브 생성
-   */
   initDynamicHoses(model: THREE.Object3D, cableConfig: CablesConfig) {
     this.dynamicHoses = [];
     if (!cableConfig || !cableConfig.enabled) return;
@@ -932,7 +1244,6 @@ class ThreeEngine {
     const baseMaterial = this.extractCableMaterial(model, cableConfig.material || 'HD.cable');
     const customItems = Array.isArray(cableConfig.items) ? cableConfig.items : [];
 
-    // count가 명시되어 있으면 1..count, 없으면 items 길이 또는 최대 10개까지 자동 탐색
     const maxIndex = cableConfig.count > 0 ? cableConfig.count : Math.max(customItems.length, 10);
 
     for (let i = 1; i <= maxIndex; i++) {
@@ -947,7 +1258,6 @@ class ThreeEngine {
       const anchorEnd = model.getObjectByName(endName);
 
       if (!anchorStart || !anchorEnd) {
-        // count가 명시되지 않은 자동 탐색 모드에서는 더 이상 없으면 중단
         if (cableConfig.count <= 0 && i > customItems.length) break;
         continue;
       }
@@ -973,14 +1283,581 @@ class ThreeEngine {
     }
   }
 
-  /**
-   * 관절 회전 후 월드 행렬을 최신화하고 모든 동적 튜브의 정점 버퍼를 갱신
-   */
   updateDynamicHoses() {
     if (this.dynamicHoses.length === 0 || !this.currentModelRoot) return;
     for (let i = 0; i < this.dynamicHoses.length; i++) {
       this.dynamicHoses[i].update();
     }
+  }
+
+  // ============================================================================
+  // [핵심] 충돌 전용 메쉬 수집 + 비인접 쌍 자동 판별 + 정밀 BVH 초기화
+  // ============================================================================
+  private getCollisionMeshesForJoint(jointObj: THREE.Object3D): THREE.Mesh[] {
+    const meshes: THREE.Mesh[] = [];
+    const collect = (node: THREE.Object3D, isRoot: boolean) => {
+      // 하위 자식 관절(_joint)로 내려가면 다른 링크 소속이므로 탐색 중단
+      if (!isRoot && node.name && node.name.endsWith('_joint')) return;
+      // 동적 호스 메쉬 제외
+      if (!isRoot && node.name && node.name.endsWith('_mesh')) return;
+
+      if ((node as THREE.Mesh).isMesh) {
+        const m = node as THREE.Mesh;
+        const geoType = m.geometry?.type;
+        const matType = (m.material as any)?.type;
+        if (
+          m.geometry?.attributes?.position &&
+          geoType !== 'TorusGeometry' &&
+          matType !== 'ShaderMaterial' &&
+          !(m.material as any)?.wireframe
+        ) {
+          meshes.push(m);
+        }
+      }
+
+      for (let i = 0; i < node.children.length; i++) {
+        collect(node.children[i], false);
+      }
+    };
+    collect(jointObj, true);
+    return meshes;
+  }
+
+  private getNearestParentJointId(jointObj: THREE.Object3D): string | null {
+    let curr: THREE.Object3D | null = jointObj.parent;
+    while (curr && curr !== this.currentModelRoot && curr !== this.modelGroup) {
+      if (curr.name && this.partColliders[curr.name]) {
+        return curr.name;
+      }
+      curr = curr.parent;
+    }
+    return null;
+  }
+
+  private isAdjacentJointPair(idA: string, idB: string): boolean {
+    const colA = this.partColliders[idA];
+    const colB = this.partColliders[idB];
+    if (!colA || !colB) return false;
+    return (
+      this.getNearestParentJointId(colA.jointObj) === idB ||
+      this.getNearestParentJointId(colB.jointObj) === idA
+    );
+  }
+
+  initPartCollisionColliders(model: THREE.Object3D) {
+    Object.values(this.partColliders).forEach(c => c.dispose());
+    this.partColliders = {};
+    this.activeCollisionPairs = [];
+    this.pairMaskedTrianglesA.clear();
+    this.pairMaskedTrianglesB.clear();
+
+    const colConf = VIEWER_CONFIG.visuals.collision || DEFAULT_COLLISION_CONFIG;
+    if (!colConf.enabled) return;
+
+    this.modelGroup.updateMatrixWorld(true);
+    model.updateMatrixWorld(true);
+
+    const candidateJointIds = ['base_joint', ...this.JOINT_CONFIG.map(j => j.id)];
+    const uniqueJointIds = Array.from(new Set(candidateJointIds));
+
+    for (const jointId of uniqueJointIds) {
+      const jointObj =
+        this.loadedJoints[jointId] ||
+        model.getObjectByName(jointId) ||
+        (jointId === 'base_joint' ? model.getObjectByName('base') : null);
+      if (!jointObj) continue;
+
+      const meshes = this.getCollisionMeshesForJoint(jointObj);
+      if (meshes.length === 0) continue;
+
+      this.partColliders[jointId] = new PartCollisionCollider(jointId, jointObj, meshes);
+    }
+
+    const ignoreAdjacent = colConf.ignoreAdjacentPairs !== false;
+    const configuredPairs = colConf.pairs && colConf.pairs.length > 0
+      ? colConf.pairs
+      : (DEFAULT_COLLISION_CONFIG.pairs || []);
+
+    const pairSet = new Set<string>();
+    const rawPairs: [string, string][] = [];
+
+    const tryAddPair = (aRaw: string, bRaw: string) => {
+      const a = aRaw.endsWith('_joint') ? aRaw : `${aRaw}_joint`;
+      const b = bRaw.endsWith('_joint') ? bRaw : `${bRaw}_joint`;
+      if (a === b || !this.partColliders[a] || !this.partColliders[b]) return;
+      if (ignoreAdjacent && this.isAdjacentJointPair(a, b)) return;
+      const canon = a < b ? `${a}|${b}` : `${b}|${a}`;
+      if (pairSet.has(canon)) return;
+      pairSet.add(canon);
+      rawPairs.push([a, b]);
+    };
+
+    for (const [a, b] of configuredPairs) {
+      tryAddPair(a, b);
+    }
+
+    // 설정에 누락된 비인접 관절 쌍이 있으면 씬 계층에서 자동 보완
+    const colliderIds = Object.keys(this.partColliders);
+    for (let i = 0; i < colliderIds.length; i++) {
+      for (let j = i + 1; j < colliderIds.length; j++) {
+        tryAddPair(colliderIds[i], colliderIds[j]);
+      }
+    }
+
+    this.activeCollisionPairs = rawPairs;
+
+    // 초기 기본 자세(0°)에서 이미 미세하게 겹쳐 있는 비인접 삼각형만 마스킹
+    if (colConf.autoMaskHingeSeam !== false) {
+      this.calibrateRestHingeMasks(model);
+    }
+
+    const summary = colliderIds.map(id => `${id}(${this.partColliders[id].triangleCount} tris)`).join(', ');
+    console.info(`[CollisionEngine] Ready: ${summary} | Active non-adjacent pairs: ${this.activeCollisionPairs.length}`);
+  }
+
+  /**
+   * 초기 기본 자세에서 이미 미세 겹침이 있는 삼각형만 마스킹하여 허위 충돌 원천 제거
+   */
+  private calibrateRestHingeMasks(model: THREE.Object3D) {
+    const saved: Record<string, number> = {};
+    for (const jDef of this.JOINT_CONFIG) {
+      const obj = this.loadedJoints[jDef.id];
+      if (obj) saved[jDef.id] = obj.rotation[jDef.axis];
+    }
+
+    model.updateMatrixWorld(true);
+
+    for (const [idA, idB] of this.activeCollisionPairs) {
+      const key = `${idA}|${idB}`;
+      const maskA = new Set<number>();
+      const maskB = new Set<number>();
+      this.pairMaskedTrianglesA.set(key, maskA);
+      this.pairMaskedTrianglesB.set(key, maskB);
+
+      this.collectIntersectingTriangles(idA, idB, maskA, maskB);
+    }
+
+    for (const jDef of this.JOINT_CONFIG) {
+      const obj = this.loadedJoints[jDef.id];
+      if (obj && saved[jDef.id] !== undefined) obj.rotation[jDef.axis] = saved[jDef.id];
+    }
+    model.updateMatrixWorld(true);
+  }
+
+  private collectIntersectingTriangles(idA: string, idB: string, outMaskA: Set<number>, outMaskB: Set<number>) {
+    const colA = this.partColliders[idA];
+    const colB = this.partColliders[idB];
+    if (!colA || !colB || colA.nodes.length === 0 || colB.nodes.length === 0) return;
+
+    colA.updateWorldOBB();
+    colB.updateWorldOBB();
+    if (!colA.worldOBB.intersectsOBB(colB.worldOBB)) return;
+
+    this.invAMatrix.copy(colA.jointObj.matrixWorld).invert();
+    this.bToAMatrix.multiplyMatrices(this.invAMatrix, colB.jointObj.matrixWorld);
+    const m = this.bToAMatrix.elements;
+    const m00 = m[0], m01 = m[4], m02 = m[8],  m03 = m[12];
+    const m10 = m[1], m11 = m[5], m12 = m[9],  m13 = m[13];
+    const m20 = m[2], m21 = m[6], m22 = m[10], m23 = m[14];
+
+    const nodesA = colA.nodes;
+    const nodesB = colB.nodes;
+    const vertsA = colA.triVertices;
+    const vertsB = colB.triVertices;
+    const idxA = colA.triIndices;
+    const idxB = colB.triIndices;
+
+    const stackA = this.bvhStackA;
+    const stackB = this.bvhStackB;
+    stackA[0] = 0;
+    stackB[0] = 0;
+    let sp = 1;
+    const maxStack = stackA.length - 4;
+
+    while (sp > 0) {
+      sp--;
+      const nodeIdxA = stackA[sp];
+      const nodeIdxB = stackB[sp];
+      const na = nodesA[nodeIdxA];
+      const nb = nodesB[nodeIdxB];
+
+      const cx = (nb.minX + nb.maxX) * 0.5;
+      const cy = (nb.minY + nb.maxY) * 0.5;
+      const cz = (nb.minZ + nb.maxZ) * 0.5;
+      const ex = (nb.maxX - nb.minX) * 0.5;
+      const ey = (nb.maxY - nb.minY) * 0.5;
+      const ez = (nb.maxZ - nb.minZ) * 0.5;
+
+      const tcx = m00 * cx + m01 * cy + m02 * cz + m03;
+      const tcy = m10 * cx + m11 * cy + m12 * cz + m13;
+      const tcz = m20 * cx + m21 * cy + m22 * cz + m23;
+
+      const tex = Math.abs(m00) * ex + Math.abs(m01) * ey + Math.abs(m02) * ez;
+      const tey = Math.abs(m10) * ex + Math.abs(m11) * ey + Math.abs(m12) * ez;
+      const tez = Math.abs(m20) * ex + Math.abs(m21) * ey + Math.abs(m22) * ez;
+
+      if (tcx + tex < na.minX || tcx - tex > na.maxX) continue;
+      if (tcy + tey < na.minY || tcy - tey > na.maxY) continue;
+      if (tcz + tez < na.minZ || tcz - tez > na.maxZ) continue;
+
+      const isLeafA = na.left === -1;
+      const isLeafB = nb.left === -1;
+
+      if (isLeafA && isLeafB) {
+        for (let ia = na.triStart; ia < na.triStart + na.triCount; ia++) {
+          const triIdA = idxA[ia];
+          const baseA = triIdA * 9;
+          const ax0 = vertsA[baseA],     ay0 = vertsA[baseA + 1], az0 = vertsA[baseA + 2];
+          const ax1 = vertsA[baseA + 3], ay1 = vertsA[baseA + 4], az1 = vertsA[baseA + 5];
+          const ax2 = vertsA[baseA + 6], ay2 = vertsA[baseA + 7], az2 = vertsA[baseA + 8];
+
+          for (let ib = nb.triStart; ib < nb.triStart + nb.triCount; ib++) {
+            const triIdB = idxB[ib];
+            const baseB = triIdB * 9;
+            const rbx0 = vertsB[baseB],     rby0 = vertsB[baseB + 1], rbz0 = vertsB[baseB + 2];
+            const rbx1 = vertsB[baseB + 3], rby1 = vertsB[baseB + 4], rbz1 = vertsB[baseB + 5];
+            const rbx2 = vertsB[baseB + 6], rby2 = vertsB[baseB + 7], rbz2 = vertsB[baseB + 8];
+
+            const bx0 = m00 * rbx0 + m01 * rby0 + m02 * rbz0 + m03;
+            const by0 = m10 * rbx0 + m11 * rby0 + m12 * rbz0 + m13;
+            const bz0 = m20 * rbx0 + m21 * rby0 + m22 * rbz0 + m23;
+
+            const bx1 = m00 * rbx1 + m01 * rby1 + m02 * rbz1 + m03;
+            const by1 = m10 * rbx1 + m11 * rby1 + m12 * rbz1 + m13;
+            const bz1 = m20 * rbx1 + m21 * rby1 + m22 * rbz1 + m23;
+
+            const bx2 = m00 * rbx2 + m01 * rby2 + m02 * rbz2 + m03;
+            const by2 = m10 * rbx2 + m11 * rby2 + m12 * rbz2 + m13;
+            const bz2 = m20 * rbx2 + m21 * rby2 + m22 * rbz2 + m23;
+
+            if (trianglesIntersect(ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2)) {
+              outMaskA.add(triIdA);
+              outMaskB.add(triIdB);
+            }
+          }
+        }
+      } else if (sp < maxStack) {
+        if (isLeafA) {
+          stackA[sp] = nodeIdxA; stackB[sp] = nb.left; sp++;
+          stackA[sp] = nodeIdxA; stackB[sp] = nb.right; sp++;
+        } else if (isLeafB) {
+          stackA[sp] = na.left;  stackB[sp] = nodeIdxB; sp++;
+          stackA[sp] = na.right; stackB[sp] = nodeIdxB; sp++;
+        } else {
+          stackA[sp] = na.left;  stackB[sp] = nb.left;  sp++;
+          stackA[sp] = na.left;  stackB[sp] = nb.right; sp++;
+          stackA[sp] = na.right; stackB[sp] = nb.left;  sp++;
+          stackA[sp] = na.right; stackB[sp] = nb.right; sp++;
+        }
+      }
+    }
+  }
+
+  /**
+   * 초기 마스크를 제외한 실제 파츠 외피 삼각형 간 BVH 교차 판별
+   */
+  private testPartPairIntersection(idA: string, idB: string): boolean {
+    const colA = this.partColliders[idA];
+    const colB = this.partColliders[idB];
+    if (!colA || !colB || colA.nodes.length === 0 || colB.nodes.length === 0) return false;
+
+    colA.updateWorldOBB();
+    colB.updateWorldOBB();
+    if (!colA.worldOBB.intersectsOBB(colB.worldOBB)) return false;
+
+    const key = `${idA}|${idB}`;
+    const maskA = this.pairMaskedTrianglesA.get(key);
+    const maskB = this.pairMaskedTrianglesB.get(key);
+
+    this.invAMatrix.copy(colA.jointObj.matrixWorld).invert();
+    this.bToAMatrix.multiplyMatrices(this.invAMatrix, colB.jointObj.matrixWorld);
+
+    const m = this.bToAMatrix.elements;
+    const m00 = m[0], m01 = m[4], m02 = m[8],  m03 = m[12];
+    const m10 = m[1], m11 = m[5], m12 = m[9],  m13 = m[13];
+    const m20 = m[2], m21 = m[6], m22 = m[10], m23 = m[14];
+
+    const nodesA = colA.nodes;
+    const nodesB = colB.nodes;
+    const vertsA = colA.triVertices;
+    const vertsB = colB.triVertices;
+    const idxA = colA.triIndices;
+    const idxB = colB.triIndices;
+
+    const stackA = this.bvhStackA;
+    const stackB = this.bvhStackB;
+    stackA[0] = 0;
+    stackB[0] = 0;
+    let sp = 1;
+    const maxStack = stackA.length - 4;
+
+    while (sp > 0) {
+      sp--;
+      const nodeIdxA = stackA[sp];
+      const nodeIdxB = stackB[sp];
+      const na = nodesA[nodeIdxA];
+      const nb = nodesB[nodeIdxB];
+
+      const cx = (nb.minX + nb.maxX) * 0.5;
+      const cy = (nb.minY + nb.maxY) * 0.5;
+      const cz = (nb.minZ + nb.maxZ) * 0.5;
+      const ex = (nb.maxX - nb.minX) * 0.5;
+      const ey = (nb.maxY - nb.minY) * 0.5;
+      const ez = (nb.maxZ - nb.minZ) * 0.5;
+
+      const tcx = m00 * cx + m01 * cy + m02 * cz + m03;
+      const tcy = m10 * cx + m11 * cy + m12 * cz + m13;
+      const tcz = m20 * cx + m21 * cy + m22 * cz + m23;
+
+      const tex = Math.abs(m00) * ex + Math.abs(m01) * ey + Math.abs(m02) * ez;
+      const tey = Math.abs(m10) * ex + Math.abs(m11) * ey + Math.abs(m12) * ez;
+      const tez = Math.abs(m20) * ex + Math.abs(m21) * ey + Math.abs(m22) * ez;
+
+      if (tcx + tex < na.minX || tcx - tex > na.maxX) continue;
+      if (tcy + tey < na.minY || tcy - tey > na.maxY) continue;
+      if (tcz + tez < na.minZ || tcz - tez > na.maxZ) continue;
+
+      const isLeafA = na.left === -1;
+      const isLeafB = nb.left === -1;
+
+      if (isLeafA && isLeafB) {
+        for (let ia = na.triStart; ia < na.triStart + na.triCount; ia++) {
+          const triIdA = idxA[ia];
+          if (maskA && maskA.has(triIdA)) continue;
+
+          const baseA = triIdA * 9;
+          const ax0 = vertsA[baseA],     ay0 = vertsA[baseA + 1], az0 = vertsA[baseA + 2];
+          const ax1 = vertsA[baseA + 3], ay1 = vertsA[baseA + 4], az1 = vertsA[baseA + 5];
+          const ax2 = vertsA[baseA + 6], ay2 = vertsA[baseA + 7], az2 = vertsA[baseA + 8];
+
+          for (let ib = nb.triStart; ib < nb.triStart + nb.triCount; ib++) {
+            const triIdB = idxB[ib];
+            if (maskB && maskB.has(triIdB)) continue;
+
+            const baseB = triIdB * 9;
+            const rbx0 = vertsB[baseB],     rby0 = vertsB[baseB + 1], rbz0 = vertsB[baseB + 2];
+            const rbx1 = vertsB[baseB + 3], rby1 = vertsB[baseB + 4], rbz1 = vertsB[baseB + 5];
+            const rbx2 = vertsB[baseB + 6], rby2 = vertsB[baseB + 7], rbz2 = vertsB[baseB + 8];
+
+            const bx0 = m00 * rbx0 + m01 * rby0 + m02 * rbz0 + m03;
+            const by0 = m10 * rbx0 + m11 * rby0 + m12 * rbz0 + m13;
+            const bz0 = m20 * rbx0 + m21 * rby0 + m22 * rbz0 + m23;
+
+            const bx1 = m00 * rbx1 + m01 * rby1 + m02 * rbz1 + m03;
+            const by1 = m10 * rbx1 + m11 * rby1 + m12 * rbz1 + m13;
+            const bz1 = m20 * rbx1 + m21 * rby1 + m22 * rbz1 + m23;
+
+            const bx2 = m00 * rbx2 + m01 * rby2 + m02 * rbz2 + m03;
+            const by2 = m10 * rbx2 + m11 * rby2 + m12 * rbz2 + m13;
+            const bz2 = m20 * rbx2 + m21 * rby2 + m22 * rbz2 + m23;
+
+            if (trianglesIntersect(ax0, ay0, az0, ax1, ay1, az1, ax2, ay2, az2, bx0, by0, bz0, bx1, by1, bz1, bx2, by2, bz2)) {
+              return true;
+            }
+          }
+        }
+      } else if (sp < maxStack) {
+        if (isLeafA) {
+          stackA[sp] = nodeIdxA; stackB[sp] = nb.left; sp++;
+          stackA[sp] = nodeIdxA; stackB[sp] = nb.right; sp++;
+        } else if (isLeafB) {
+          stackA[sp] = na.left;  stackB[sp] = nodeIdxB; sp++;
+          stackA[sp] = na.right; stackB[sp] = nodeIdxB; sp++;
+        } else {
+          stackA[sp] = na.left;  stackB[sp] = nb.left;  sp++;
+          stackA[sp] = na.left;  stackB[sp] = nb.right; sp++;
+          stackA[sp] = na.right; stackB[sp] = nb.left;  sp++;
+          stackA[sp] = na.right; stackB[sp] = nb.right; sp++;
+        }
+      }
+    }
+
+    return false;
+  }
+
+  checkLookAheadCollision(jointIdOrMap: string | Record<string, number>, candidateDeg?: number): [string, string] | null {
+    const colConf = VIEWER_CONFIG.visuals.collision || DEFAULT_COLLISION_CONFIG;
+    if (!colConf.enabled || this.activeCollisionPairs.length === 0 || !this.currentModelRoot) return null;
+
+    const angleMap: Record<string, number> = typeof jointIdOrMap === 'string'
+      ? { [jointIdOrMap]: candidateDeg ?? (this.logicalTargets[jointIdOrMap] ?? 0) }
+      : jointIdOrMap;
+
+    const savedRotations: Record<string, number> = {};
+    for (const jDef of this.JOINT_CONFIG) {
+      const obj = this.loadedJoints[jDef.id];
+      if (!obj) continue;
+      savedRotations[jDef.id] = obj.rotation[jDef.axis];
+      const logicalDeg = angleMap[jDef.id] !== undefined
+        ? angleMap[jDef.id]
+        : (this.logicalTargets[jDef.id] ?? toDeg(obj.rotation[jDef.axis]));
+      obj.rotation[jDef.axis] = toRad(logicalDeg);
+    }
+
+    this.currentModelRoot.updateMatrixWorld(true);
+
+    let hitPair: [string, string] | null = null;
+    for (const [idA, idB] of this.activeCollisionPairs) {
+      if (this.testPartPairIntersection(idA, idB)) {
+        hitPair = [idA, idB];
+        break;
+      }
+    }
+
+    for (const jDef of this.JOINT_CONFIG) {
+      const obj = this.loadedJoints[jDef.id];
+      if (obj && savedRotations[jDef.id] !== undefined) {
+        obj.rotation[jDef.axis] = savedRotations[jDef.id];
+      }
+    }
+    this.currentModelRoot.updateMatrixWorld(true);
+
+    return hitPair;
+  }
+
+  /**
+   * 스위프(Swept) + 이진 탐색 + 안전 여유각 + 충돌 탈출(Recovery)을 통합 처리하는 충돌 회피 솔버
+   */
+  private solveCollisionFreeMove(
+    jointId: string,
+    startDeg: number,
+    desiredDeg: number,
+    depJointId: string | null,
+    curDepDeg: number,
+    computeDepDeg: (primaryDeg: number) => number
+  ): { safeDeg: number; safeDepDeg: number; hitPair: [string, string] | null } {
+    const desiredDepDeg = computeDepDeg(desiredDeg);
+    const totalDelta = desiredDeg - startDeg;
+
+    if (Math.abs(totalDelta) <= 0.0001 && Math.abs(desiredDepDeg - curDepDeg) <= 0.0001) {
+      return { safeDeg: desiredDeg, safeDepDeg: desiredDepDeg, hitPair: null };
+    }
+
+    const checkPose = (deg: number): [string, string] | null => {
+      if (depJointId) {
+        return this.checkLookAheadCollision({ [jointId]: deg, [depJointId]: computeDepDeg(deg) });
+      }
+      return this.checkLookAheadCollision(jointId, deg);
+    };
+
+    // 이미 겹쳐 있는 상태(예: BVH OFF→ON 전환 직후)에서는 탈출 방향 이동만 허용
+    const startHit = checkPose(startDeg);
+    if (startHit) {
+      const desiredHit = checkPose(desiredDeg);
+      if (!desiredHit) {
+        return { safeDeg: desiredDeg, safeDepDeg: desiredDepDeg, hitPair: null };
+      }
+      if (Math.abs(desiredDeg) < Math.abs(startDeg)) {
+        return { safeDeg: desiredDeg, safeDepDeg: desiredDepDeg, hitPair: desiredHit };
+      }
+      return { safeDeg: startDeg, safeDepDeg: curDepDeg, hitPair: startHit };
+    }
+
+    const colConf = VIEWER_CONFIG.visuals.collision || DEFAULT_COLLISION_CONFIG;
+    const sweepStep = Math.max(0.5, colConf.sweepStepDeg ?? 2.0);
+    const numSteps = Math.max(1, Math.ceil(Math.abs(totalDelta) / sweepStep));
+
+    let safeDeg = startDeg;
+    let unsafeDeg = desiredDeg;
+    let hitPair: [string, string] | null = null;
+
+    // [1] 스위프 사전 검사 (빠른 이동 시 중간 관통 방지)
+    for (let s = 1; s <= numSteps; s++) {
+      const sampleDeg = startDeg + (totalDelta * s) / numSteps;
+      const hit = checkPose(sampleDeg);
+      if (hit) {
+        hitPair = hit;
+        unsafeDeg = sampleDeg;
+        break;
+      }
+      safeDeg = sampleDeg;
+    }
+
+    if (!hitPair) {
+      return { safeDeg: desiredDeg, safeDepDeg: desiredDepDeg, hitPair: null };
+    }
+
+    // [2] 정밀 이진 탐색으로 충돌 직전 임계 각도 계산
+    const steps = colConf.binarySearchSteps ?? 8;
+    for (let i = 0; i < steps; i++) {
+      const midDeg = (safeDeg + unsafeDeg) * 0.5;
+      const midHit = checkPose(midDeg);
+      if (midHit) {
+        hitPair = midHit;
+        unsafeDeg = midDeg;
+      } else {
+        safeDeg = midDeg;
+      }
+    }
+
+    // [3] 미세 안전 여유각(Backoff) 적용 (시작 각도를 넘어 뒤로 밀리지 않도록 클램핑)
+    const marginDeg = Math.max(0, colConf.safetyMarginDeg ?? 0.3);
+    if (marginDeg > 0 && Math.abs(safeDeg - startDeg) > 0.001) {
+      const dir = Math.sign(safeDeg - startDeg);
+      const backedOff = safeDeg - dir * marginDeg;
+      if ((dir > 0 && backedOff > startDeg) || (dir < 0 && backedOff < startDeg)) {
+        safeDeg = backedOff;
+      } else {
+        safeDeg = startDeg;
+      }
+    }
+
+    return {
+      safeDeg,
+      safeDepDeg: computeDepDeg(safeDeg),
+      hitPair
+    };
+  }
+
+  /**
+   * [원클릭 자동 스캔] 다른 축들을 0°에 두고 2축, 3축, 5축을 가상 스윕하여
+   * 비인접 파츠 간 물리 충돌 한계각을 자동 탐색
+   */
+  autoScanPhysicalLimits(): Record<string, [number, number]> {
+    const targetIds = ['upper_joint', 'arm_frame_joint', 'hand_joint'];
+    const savedLogical: Record<string, number> = { ...this.logicalTargets };
+
+    this.JOINT_CONFIG.forEach(j => { this.logicalTargets[j.id] = 0; });
+
+    const results: Record<string, [number, number]> = {};
+    for (const jId of targetIds) {
+      const jDef = this.JOINT_CONFIG.find(j => j.id === jId);
+      if (!jDef) continue;
+
+      const curMinBound = (!this.isCalibrationBypass && jDef.limits) ? Number(jDef.limits[0]) : -230;
+      const curMaxBound = (!this.isCalibrationBypass && jDef.limits) ? Number(jDef.limits[1]) : 230;
+
+      let minSafe = curMinBound;
+      for (let deg = -2; deg >= curMinBound; deg -= 2) {
+        if (this.checkLookAheadCollision(jId, deg)) {
+          minSafe = deg + 2;
+          break;
+        }
+        minSafe = deg;
+      }
+
+      let maxSafe = curMaxBound;
+      for (let deg = 2; deg <= curMaxBound; deg += 2) {
+        if (this.checkLookAheadCollision(jId, deg)) {
+          maxSafe = deg - 2;
+          break;
+        }
+        maxSafe = deg;
+      }
+
+      jDef.limits = [minSafe, maxSafe];
+      results[jId] = [minSafe, maxSafe];
+      if (this.jointTelemetry[jId]) {
+        this.jointTelemetry[jId].baseLimits = [minSafe, maxSafe];
+        this.jointTelemetry[jId].recordedMin = minSafe;
+        this.jointTelemetry[jId].recordedMax = maxSafe;
+      }
+    }
+
+    this.logicalTargets = savedLogical;
+    this.syncAllJointTelemetry();
+    this.renderStatusHudDom();
+    return results;
   }
 
   createBaseGradient(parentObj: THREE.Object3D, config: any) {
@@ -997,6 +1874,21 @@ class ThreeEngine {
     if (jointConf) { if (jointConf.axis === 'x') ring.rotation.y = Math.PI / 2; else if (jointConf.axis === 'y') ring.rotation.x = Math.PI / 2; } ring.visible = debugMode; parentObj.add(ring); this.jointRings[jointId] = ring;
   }
 
+  private setJointRingFeedbackColor(jointId: string, state: 'normal' | 'limit' | 'collision') {
+    const ring = this.jointRings[jointId];
+    if (!ring || VIEWER_CONFIG.visuals.debug) return;
+    const mat = ring.material as THREE.MeshBasicMaterial;
+    if (!mat || !mat.color) return;
+
+    const colConf = VIEWER_CONFIG.visuals.collision || DEFAULT_COLLISION_CONFIG;
+    let hex = VIEWER_CONFIG.visuals.joint_rings?.color || '#00ad1d';
+    if (state === 'collision') hex = colConf.collisionStopColor || '#ff3b30';
+    else if (state === 'limit') hex = colConf.limitReachColor || '#ff9f0a';
+
+    const glowColor = new THREE.Color(hex).multiplyScalar(2.2);
+    mat.color.copy(glowColor);
+  }
+
   async loadModelAssets(onProgress: (p: number) => void, specificFile: string | null = null) {
     const fileToLoad = specificFile || VIEWER_CONFIG.modelFile;
     if (!fileToLoad || fileToLoad.startsWith('empty')) { onProgress(100); return; }
@@ -1004,7 +1896,6 @@ class ThreeEngine {
     return new Promise<void>((resolve, reject) => {
       const loader = new GLTFLoader().setPath(VIEWER_CONFIG.modelPath);
       loader.setDRACOLoader(getDracoLoader());
-      // GLB 내장 Blob 텍스처 로드 시 fetch() 대신 new Image() (TextureLoader)를 사용하도록 등록하여 CSP connect-src 차단 방지
       loader.register((parser) => {
         parser.textureLoader = new THREE.TextureLoader(parser.options.manager);
         return { name: 'CSP_TextureLoader_Fix' };
@@ -1033,12 +1924,13 @@ class ThreeEngine {
           if (pConf.target) { const found = model.getObjectByName(pConf.target); if (found) targetObj = found; }
           this.createBaseGradient(targetObj, pConf);
         }
-        this.JOINT_CONFIG.forEach(config => {
-          const foundObj = model.getObjectByName(config.id);
+        this.JOINT_CONFIG.forEach(jointDef => {
+          const foundObj = model.getObjectByName(jointDef.id);
           if (foundObj) {
-            foundObj.rotation.order = 'ZYX'; this.loadedJoints[config.id] = foundObj;
-            this.logicalTargets[config.id] = toDeg(foundObj.rotation[config.axis as 'x' | 'y' | 'z']);
-            this.createJointRing(foundObj, config.id, visuals.joint_rings);
+            foundObj.rotation.order = 'ZYX'; this.loadedJoints[jointDef.id] = foundObj;
+            const initDeg = toDeg(foundObj.rotation[jointDef.axis as 'x' | 'y' | 'z']);
+            this.logicalTargets[jointDef.id] = initDeg;
+            this.createJointRing(foundObj, jointDef.id, visuals.joint_rings);
           }
         });
         model.traverse((m: any) => {
@@ -1068,19 +1960,22 @@ class ThreeEngine {
           }
         });
         this.modelGroup.add(model);
+        this.modelGroup.updateMatrixWorld(true);
         model.updateMatrixWorld(true);
 
-        // 고정 케이블 PBR 세팅 완료 후 동적 케이블(hose1 ~ hoseN) 초기화
         if (visuals.cables && visuals.cables.enabled) {
           this.initDynamicHoses(model, visuals.cables);
         }
+
+        this.initPartCollisionColliders(model);
+        this.initJointTelemetry();
+        this.renderStatusHudDom();
 
         resolve();
       }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
     });
   }
 
-  // Anim functions
   startLoop() {
     const loop = () => {
       this.animationId = requestAnimationFrame(loop);
@@ -1101,6 +1996,7 @@ class ThreeEngine {
       this.currentFrameTime = Math.round(delta * 1000 * 10) / 10;
       this.fpsFrameCount = 0;
       this.fpsLastCalcTime = nowTime;
+      this.renderStatusHudDom();
     }
 
     if (Math.abs(this.camera.fov - this.targetFOV) > 0.1) { this.camera.fov += (this.targetFOV - this.camera.fov) * 0.1; this.camera.updateProjectionMatrix(); }
@@ -1108,11 +2004,11 @@ class ThreeEngine {
 
     const state = useViewerStore.getState();
 
-    // 모드(MENU vs VIEWER)에 따른 전용 조명 그룹 및 OutputPass 모드 자동 동기화
     const isMenu = state.appState === 'MENU';
     if (this.menuLightGroup.visible !== isMenu) {
       this.menuLightGroup.visible = isMenu;
       this.viewerLightGroup.visible = !isMenu;
+      this.renderStatusHudDom();
     }
     if (this.outputPass?.material?.uniforms?.uIsViewerMode) {
       this.outputPass.material.uniforms.uIsViewerMode.value = isMenu ? 0.0 : 1.0;
@@ -1126,7 +2022,6 @@ class ThreeEngine {
 
     if (this.mixer) this.mixer.update(delta);
 
-    // Apply store configs
     this.currentZoomPercent += (state.targetZoomPercent - this.currentZoomPercent) * 0.05;
     if (this.modelGroup.children.length > 0) this.modelGroup.scale.setScalar(this.currentZoomPercent / 100);
     this.modelGroup.position.lerp(new THREE.Vector3(state.targetPositionX, state.targetPositionY, 0), 0.05);
@@ -1135,7 +2030,6 @@ class ThreeEngine {
     this.modelGroup.rotation.z += (state.targetRotationZ - this.modelGroup.rotation.z) * 0.05;
 
     this.updateJointAnimations();
-    // 관절 회전 직후 1프레임 지연 없이 동적 튜브 정점 버퍼 동기화
     this.updateDynamicHoses();
     this.updateSelectionFades(delta);
     this.updateMenuGlowAnimations();
@@ -1147,12 +2041,9 @@ class ThreeEngine {
         this.renderer?.render(this.scene, this.camera);
       }
     } else {
-      // 줌 비율에 따라 아웃라인 edgeStrength를 비례 스케일링
-      // (줌인 시 모델이 커지면 아웃라인도 비례하여 두꺼워지도록)
       if (this.viewerOutlineEffect && this.selectedMesh) {
         const baseStrength = Number(VIEWER_CONFIG.visuals.outline?.edgeStrength ?? 5.0);
         const zoomFactor = this.currentZoomPercent / 100;
-        // 너무 얇거나 두꺼워지지 않도록 0.3x ~ 3.0x 범위로 클램프
         const clampedFactor = Math.max(0.3, Math.min(3.0, zoomFactor));
         this.viewerOutlineEffect.edgeStrength = baseStrength * clampedFactor;
       }
@@ -1199,37 +2090,57 @@ class ThreeEngine {
     };
   }
 
-  // Utils for animations
   updateJointAnimations() {
     const now = performance.now();
-    this.JOINT_CONFIG.forEach(config => {
-      const obj = this.loadedJoints[config.id]; if (!obj) return;
-      const anim = this.jointAnimations[config.id]; const axis = config.axis as 'x' | 'y' | 'z';
+    this.JOINT_CONFIG.forEach(jointDef => {
+      const obj = this.loadedJoints[jointDef.id]; if (!obj) return;
+      const anim = this.jointAnimations[jointDef.id]; const axis = jointDef.axis as 'x' | 'y' | 'z';
       if (anim) {
         const elapsed = now - anim.startTime;
         if (anim.isGesture) {
           if (elapsed > 200) {
             const fadeProgress = (elapsed - 200) / 500;
-            if (fadeProgress >= 1) { if (this.jointRings[config.id]) this.jointRings[config.id].visible = false; delete this.jointAnimations[config.id]; }
-            else if (this.jointRings[config.id]) { (this.jointRings[config.id].material as any).opacity = (VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0) * (1 - fadeProgress); }
-          } else { if (this.jointRings[config.id]) (this.jointRings[config.id].material as any).opacity = VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0; }
+            if (fadeProgress >= 1) {
+              if (this.jointRings[jointDef.id]) this.jointRings[jointDef.id].visible = false;
+              this.setJointRingFeedbackColor(jointDef.id, 'normal');
+              delete this.jointAnimations[jointDef.id];
+            } else if (this.jointRings[jointDef.id]) {
+              (this.jointRings[jointDef.id].material as any).opacity = (VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0) * (1 - fadeProgress);
+            }
+          } else {
+            if (this.jointRings[jointDef.id]) (this.jointRings[jointDef.id].material as any).opacity = VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0;
+          }
         } else {
           const progress = Math.min(elapsed / anim.duration, 1.0);
-          if (anim.showRing && this.jointRings[config.id]) {
+          if (anim.showRing && this.jointRings[jointDef.id]) {
             const maxTargetOpacity = VIEWER_CONFIG.visuals.joint_rings.opacity || 1.0; let currentAlpha = 0;
             if (progress < 0.2) currentAlpha = (progress / 0.2) * maxTargetOpacity; else if (progress > 0.8) currentAlpha = ((1.0 - progress) / 0.2) * maxTargetOpacity; else currentAlpha = maxTargetOpacity;
-            (this.jointRings[config.id].material as any).opacity = currentAlpha;
+            (this.jointRings[jointDef.id].material as any).opacity = currentAlpha;
           }
-          if (elapsed >= anim.duration) { obj.rotation[axis] = anim.endRad; if (anim.showRing && this.jointRings[config.id] && !VIEWER_CONFIG.visuals.debug) { this.jointRings[config.id].visible = false; (this.jointRings[config.id].material as any).opacity = 0; } delete this.jointAnimations[config.id]; return; }
+          if (elapsed >= anim.duration) {
+            obj.rotation[axis] = anim.endRad;
+            if (anim.showRing && this.jointRings[jointDef.id] && !VIEWER_CONFIG.visuals.debug) {
+              this.jointRings[jointDef.id].visible = false;
+              (this.jointRings[jointDef.id].material as any).opacity = 0;
+            }
+            delete this.jointAnimations[jointDef.id];
+            return;
+          }
           const timeProgress = elapsed / anim.duration;
           const easedProgress = gsap.parseEase("expo.inOut")(timeProgress);
-          obj.rotation[axis] = anim.startRad + (anim.endRad - anim.startRad) * easedProgress; return;
+          obj.rotation[axis] = anim.startRad + (anim.endRad - anim.startRad) * easedProgress;
+          return;
         }
       }
-      const targetDeg = this.logicalTargets[config.id];
+      const targetDeg = this.logicalTargets[jointDef.id];
       if (targetDeg !== undefined) {
         const targetRad = toRad(targetDeg); const currentRad = obj.rotation[axis]; const diff = targetRad - currentRad;
         if (Math.abs(diff) > 0.0001) obj.rotation[axis] += diff * 0.1; else obj.rotation[axis] = targetRad;
+      }
+
+      const tele = this.jointTelemetry[jointDef.id];
+      if (tele) {
+        tele.currentDeg = roundDeg(toDeg(obj.rotation[axis]));
       }
     });
   }
@@ -1241,7 +2152,6 @@ class ThreeEngine {
       if (target > current) next = Math.min(target, current + speed * delta); else next = Math.max(target, current - speed * delta);
       data.current = next; mesh.userData.selectionWeight = next;
       const baseColor = new THREE.Color(this.selectionColor);
-      // 그림자 영역이 백화(Whiteout)되지 않고 선명한 그린 틴트를 유지하도록 emissive 강도를 0.25로 조정
       const intensity = this.selectionAlpha * next * 0.25;
       baseColor.multiplyScalar(intensity);
       if (Array.isArray(mesh.material)) {
@@ -1278,20 +2188,16 @@ class ThreeEngine {
     const intersects = this.raycaster.intersectObjects(this.modelGroup.children, true);
 
     for (const hit of intersects) {
-      // 히트된 메쉬에서 위로 올라가며 직속 *_joint와 그 아래 직계 자식(partRoot)을 찾음
       let curr: THREE.Object3D | null = hit.object;
       let partRoot: THREE.Object3D = hit.object;
 
       while (curr && curr !== this.modelGroup) {
         if (curr.name.endsWith('_joint')) {
           const baseName = curr.name.replace(/_joint$/, '');
-
-          // 유효한 관절이고, 클릭한 파츠가 'baseName' 또는 'baseName_*' 규칙에 맞는지 확인
           const isValidPart =
             partRoot.name === baseName || partRoot.name.startsWith(`${baseName}_`);
 
           if (this.selectableNodeNames.includes(baseName) && isValidPart) {
-            // 'hand_a', 'hand_b' 등을 집었더라도 항상 대표 객체인 'hand'를 반환 (일관성 유지)
             return curr.getObjectByName(baseName) || partRoot;
           }
           break;
@@ -1355,7 +2261,6 @@ class ThreeEngine {
     });
   }
 
-  // Fade effects
   registerFade(mesh: any, targetWeight: number) {
     if (!this.selectionFades.has(mesh.uuid)) { this.selectionFades.set(mesh.uuid, { mesh: mesh, current: mesh.userData.selectionWeight || 0, target: targetWeight }); }
     else { this.selectionFades.get(mesh.uuid).target = targetWeight; }
@@ -1383,7 +2288,6 @@ class ThreeEngine {
     const meshes: THREE.Mesh[] = [];
     if (!targetObj) return meshes;
 
-    // targetObj의 부모를 따라 올라가서 정확한 *_joint 객체와 baseName을 찾음
     let jointObj: THREE.Object3D | null = null;
     let baseName = '';
 
@@ -1410,15 +2314,12 @@ class ThreeEngine {
       return meshes;
     }
 
-    // jointObj의 직계 자식 중 'baseName' 이거나 'baseName_'으로 시작하는 모든 파츠 수집
     jointObj.children.forEach(child => {
-      // 다른 하위 관절(*_joint)은 제외
       if (child.name.endsWith('_joint')) return;
 
       if (child.name === baseName || child.name.startsWith(`${baseName}_`)) {
         child.traverse((node: any) => {
           if (node.isMesh) {
-            // 조인트 링(TorusGeometry)이나 바닥 판(ShaderMaterial) 제외
             if (node.geometry?.type !== 'TorusGeometry' && node.material?.type !== 'ShaderMaterial') {
               meshes.push(node);
             }
@@ -1434,29 +2335,28 @@ class ThreeEngine {
     const store = useViewerStore.getState();
     if (hitMesh) {
       if (this.selectedMesh !== hitMesh) {
-        // 이전 선택 파츠들의 그린 틴트 해제
         if (this.selectedMesh) {
           const prevMeshes = this.getPartMeshes(this.selectedMesh);
           prevMeshes.forEach(m => this.registerFade(m, 0));
         }
 
-        // 새 선택 파츠(hand + hand_parts) 등록 및 그린 틴트 적용
         this.selectedMesh = hitMesh;
         const targetMeshes = this.getPartMeshes(this.selectedMesh);
         targetMeshes.forEach(m => this.registerFade(m, 1));
 
-        // pmndrs OutlineEffect에 형제 메쉬 배열 전체 등록 (하나의 합쳐진 외곽선으로 글로우 처리됨)
         if (this.viewerOutlineEffect) {
           this.viewerOutlineEffect.selection.clear();
           this.viewerOutlineEffect.selection.set(targetMeshes);
         }
 
-        // 레거시 OutlinePass 호환 유지
         if (this.outlinePass) {
           this.outlinePass.selectedObjects = targetMeshes;
         }
 
-        const displayName = hitMesh.name.replace('_joint', '').replace(/_/g, ' ').toUpperCase();
+        const jointId = this.getSelectedJointId();
+        const displayName = jointId
+          ? jointId.replace('_joint', '').toUpperCase()
+          : hitMesh.name.replace('_joint', '').replace(/_/g, ' ').toUpperCase();
         store.setSelectedPart(displayName);
       }
     } else {
@@ -1471,7 +2371,28 @@ class ThreeEngine {
     }
   }
 
-  // Animation Transition Wait Loop
+  getSelectedJointId(): string | null {
+    if (!this.selectedMesh) return null;
+    const meshName = this.selectedMesh.name || '';
+
+    const directJoint = this.JOINT_CONFIG.find(j => j.id === meshName || j.id === `${meshName}_joint`);
+    if (directJoint) return directJoint.id;
+
+    let curr: THREE.Object3D | null = this.selectedMesh.parent;
+    while (curr && curr !== this.modelGroup) {
+      const parentName = curr.name || '';
+      const matched = this.JOINT_CONFIG.find(j => j.id === parentName || j.id === `${parentName}_joint`);
+      if (matched) return matched.id;
+      curr = curr.parent;
+    }
+
+    const baseName = meshName.replace(/(_parts|_cable|_clamp\d*|_joint)$/i, '');
+    const baseMatched = this.JOINT_CONFIG.find(j => j.id === baseName || j.id === `${baseName}_joint`);
+    if (baseMatched) return baseMatched.id;
+
+    return null;
+  }
+
   waitForScrollAndPop() {
     if (!this.transitionData.isActive || this.transitionData.mode !== 'autoScroll') return;
     const Y_STEP = -0.7; const THETA_STEP = 0.6;
@@ -1548,6 +2469,13 @@ class ThreeEngine {
     }
     this.dynamicHoses.forEach(h => h.dispose());
     this.dynamicHoses = [];
+    Object.values(this.partColliders).forEach(c => c.dispose());
+    this.partColliders = {};
+    this.activeCollisionPairs = [];
+    this.pairMaskedTrianglesA.clear();
+    this.pairMaskedTrianglesB.clear();
+    this.jointTelemetry = {};
+    this.lastCollisionPair = null;
     this.currentModelRoot = null;
     this.JOINT_CONFIG = []; this.selectableNodeNames = []; this.selectedMesh = null; this.selectionFades.clear();
     if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
@@ -1558,6 +2486,7 @@ class ThreeEngine {
     for (let key in this.logicalTargets) delete this.logicalTargets[key];
     for (let key in this.jointAnimations) delete this.jointAnimations[key];
     this.isResetSequenceActive = false;
+    this.renderStatusHudDom();
   }
 
   mapRangeClamped(value: number, inMin: number, inMax: number, outMin: number, outMax: number) {
@@ -1565,48 +2494,498 @@ class ThreeEngine {
     if (Math.abs(inMax - inMin) < 0.0001) return outMin; return (clampedVal - inMin) * (outMax - outMin) / (inMax - inMin) + outMin;
   }
 
-  getDynamicLimits(config: any) {
-    if (!config.limits) return null;
-    let curMin = config.limits[0]; let curMax = config.limits[1];
-    if (config.constraint && config.constraint.target) {
-      const targetConfig = this.JOINT_CONFIG.find(j => j.id === config.constraint.target);
-      if (targetConfig) {
-        const targetVal = this.logicalTargets[targetConfig.id] ?? 0; const c = config.constraint;
-        if (c.minRef) curMin = this.mapRangeClamped(targetVal, c.minRef.src[0], c.minRef.src[1], c.minRef.dst[0], c.minRef.dst[1]);
-        if (c.maxRef) curMax = this.mapRangeClamped(targetVal, c.maxRef.src[0], c.maxRef.src[1], c.maxRef.dst[0], c.maxRef.dst[1]);
+  mapPiecewiseClamped(value: number, srcArr: (number | string)[], dstArr: (number | string)[]): number {
+    if (!srcArr || !dstArr || srcArr.length === 0 || dstArr.length === 0) return 0;
+    if (srcArr.length === 1 || dstArr.length === 1) return Number(dstArr[0]);
+    if (srcArr.length === 2) {
+      return this.mapRangeClamped(value, Number(srcArr[0]), Number(srcArr[1]), Number(dstArr[0]), Number(dstArr[1]));
+    }
+
+    const count = Math.min(srcArr.length, dstArr.length);
+    const ascending = Number(srcArr[count - 1]) >= Number(srcArr[0]);
+    for (let i = 0; i < count - 1; i++) {
+      const s0 = Number(srcArr[i]);
+      const s1 = Number(srcArr[i + 1]);
+      const d0 = Number(dstArr[i]);
+      const d1 = Number(dstArr[i + 1]);
+      if ((ascending && value <= Math.max(s0, s1)) || (!ascending && value >= Math.min(s0, s1)) || i === count - 2) {
+        return this.mapRangeClamped(value, s0, s1, d0, d1);
       }
     }
-    return [Math.max(config.limits[0], curMin), Math.min(config.limits[1], curMax)];
+    return Number(dstArr[count - 1]);
+  }
+
+  private evaluateConstraintTargetAngle(targetExpr: string, overrideJointId?: string, overrideDeg?: number): number {
+    const tokens = targetExpr.split(/([+\-])/);
+    let sum = 0;
+    let sign = 1;
+    for (const rawToken of tokens) {
+      const token = rawToken.trim();
+      if (!token) continue;
+      if (token === '+') { sign = 1; continue; }
+      if (token === '-') { sign = -1; continue; }
+      const jointId = token.endsWith('_joint') ? token : `${token}_joint`;
+      const val = (overrideJointId && jointId === overrideJointId && overrideDeg !== undefined)
+        ? overrideDeg
+        : (this.logicalTargets[jointId] ?? 0);
+      sum += sign * val;
+    }
+    return sum;
+  }
+
+  getDynamicLimits(jointDef: JointConfigItem, overrideJointId?: string, overrideDeg?: number): [number, number] | null {
+    if (!jointDef.limits) return null;
+    const baseMin = Number(jointDef.limits[0]);
+    const baseMax = Number(jointDef.limits[1]);
+    let effectiveMin = baseMin;
+    let effectiveMax = baseMax;
+
+    const rules: JointConstraintRule[] = Array.isArray(jointDef.constraints) && jointDef.constraints.length > 0
+      ? jointDef.constraints
+      : (jointDef.constraint ? [jointDef.constraint] : []);
+
+    for (const rule of rules) {
+      if (!rule || !rule.target) continue;
+      const targetVal = this.evaluateConstraintTargetAngle(rule.target, overrideJointId, overrideDeg);
+      if (rule.minRef && Array.isArray(rule.minRef.src) && Array.isArray(rule.minRef.dst)) {
+        const candidateMin = this.mapPiecewiseClamped(targetVal, rule.minRef.src, rule.minRef.dst);
+        effectiveMin = Math.max(effectiveMin, candidateMin);
+      }
+      if (rule.maxRef && Array.isArray(rule.maxRef.src) && Array.isArray(rule.maxRef.dst)) {
+        const candidateMax = this.mapPiecewiseClamped(targetVal, rule.maxRef.src, rule.maxRef.dst);
+        effectiveMax = Math.min(effectiveMax, candidateMax);
+      }
+    }
+
+    if (effectiveMin > effectiveMax) {
+      const mid = (effectiveMin + effectiveMax) * 0.5;
+      return [mid, mid];
+    }
+    return [Math.max(baseMin, effectiveMin), Math.min(baseMax, effectiveMax)];
+  }
+
+  private enforceDependentJointLimits(changedJointId: string) {
+    const colConf = VIEWER_CONFIG.visuals.collision || DEFAULT_COLLISION_CONFIG;
+    if (colConf.cascadingAutoClamp === false) return;
+
+    for (const jDef of this.JOINT_CONFIG) {
+      if (jDef.id === changedJointId || !jDef.limits) continue;
+      const dynLimits = this.getDynamicLimits(jDef);
+      if (!dynLimits) continue;
+
+      const curDeg = this.logicalTargets[jDef.id] ?? 0;
+      const [min, max] = dynLimits;
+      let clampedDeg = curDeg;
+      if (curDeg < min) clampedDeg = min;
+      else if (curDeg > max) clampedDeg = max;
+
+      if (Math.abs(clampedDeg - curDeg) > 0.001) {
+        if (!this.checkLookAheadCollision(jDef.id, clampedDeg)) {
+          this.logicalTargets[jDef.id] = clampedDeg;
+        }
+      }
+    }
   }
 
   controlJointWithGesture(jointId: string, deltaVal: number) {
-    const config = this.JOINT_CONFIG.find(j => j.id === jointId); if (!config) return;
+    const jointDef = this.JOINT_CONFIG.find(j => j.id === jointId); if (!jointDef) return;
     const obj = this.loadedJoints[jointId]; if (!obj) return;
-    let currentTargetDeg = this.logicalTargets[jointId] !== undefined ? this.logicalTargets[jointId] : toDeg(obj.rotation[config.axis as 'x' | 'y' | 'z']);
-    let nextDeg = currentTargetDeg + deltaVal; const dynamicLimits = this.getDynamicLimits(config);
-    if (dynamicLimits) { const [min, max] = dynamicLimits; if (nextDeg < min) nextDeg = min; if (nextDeg > max) nextDeg = max; }
-    this.logicalTargets[jointId] = nextDeg;
-    if (this.jointRings[jointId] && !VIEWER_CONFIG.visuals.debug) {
-      this.jointRings[jointId].visible = true; (this.jointRings[jointId].material as any).opacity = 0.8;
-      if (!this.jointAnimations[jointId]) { this.jointAnimations[jointId] = { startTime: performance.now(), duration: 500, isGesture: true }; }
-      else { this.jointAnimations[jointId].startTime = performance.now(); this.jointAnimations[jointId].isGesture = true; }
+
+    const currentTargetDeg = this.logicalTargets[jointId] !== undefined
+      ? this.logicalTargets[jointId]
+      : toDeg(obj.rotation[jointDef.axis as 'x' | 'y' | 'z']);
+    let nextDeg = currentTargetDeg + deltaVal;
+
+    // 2축(upper)과 3축(arm_frame) 상호 연동 파트 식별
+    const isCoupledPitch = jointId === 'upper_joint' || jointId === 'arm_frame_joint';
+    const depJointId = isCoupledPitch
+      ? (jointId === 'upper_joint' ? 'arm_frame_joint' : 'upper_joint')
+      : null;
+    const depDef = depJointId ? this.JOINT_CONFIG.find(j => j.id === depJointId) : null;
+    const curDepDeg = depJointId ? (this.logicalTargets[depJointId] ?? 0) : 0;
+
+    // [1] JSON에 설정된 기본 limits(또는 선택적 constraint) 클램핑
+    const dynamicLimits = this.getDynamicLimits(jointDef);
+    let isLimitReached = false;
+    if (dynamicLimits && !this.isCalibrationBypass) {
+      const [min, max] = dynamicLimits;
+      if (nextDeg <= min) { nextDeg = min; isLimitReached = true; }
+      if (nextDeg >= max) { nextDeg = max; isLimitReached = true; }
     }
+
+    // [2] 2축·3축 상호 연동 및 전 관절 선행 충돌 검사 (스위프 + 이진탐색 + 안전마진 솔버)
+    let hitPair: [string, string] | null = null;
+    let nextDepDeg = curDepDeg;
+
+    if (isCoupledPitch && depDef && !this.isCalibrationBypass) {
+      const computeDep = (primaryDeg: number): number => {
+        const depLimits = this.getDynamicLimits(depDef, jointId, primaryDeg);
+        let dep = curDepDeg;
+        if (depLimits) {
+          if (curDepDeg < depLimits[0]) dep = depLimits[0];
+          else if (curDepDeg > depLimits[1]) dep = depLimits[1];
+        }
+        return dep;
+      };
+
+      const moveRes = this.solveCollisionFreeMove(
+        jointId,
+        currentTargetDeg,
+        nextDeg,
+        depJointId,
+        curDepDeg,
+        computeDep
+      );
+      nextDeg = moveRes.safeDeg;
+      nextDepDeg = moveRes.safeDepDeg;
+      hitPair = moveRes.hitPair;
+
+      this.logicalTargets[jointId] = nextDeg;
+      this.logicalTargets[depJointId!] = nextDepDeg;
+    } else {
+      // 1축, 4축, 5축 단일 관절 선행 충돌 검사 (스위프 관통 방지 포함)
+      const moveRes = this.solveCollisionFreeMove(
+        jointId,
+        currentTargetDeg,
+        nextDeg,
+        null,
+        0,
+        () => 0
+      );
+      nextDeg = moveRes.safeDeg;
+      hitPair = moveRes.hitPair;
+
+      this.logicalTargets[jointId] = nextDeg;
+      if (!this.isCalibrationBypass) {
+        this.enforceDependentJointLimits(jointId);
+      }
+    }
+
+    this.lastCollisionPair = hitPair;
+    if (this.jointRings[jointId] && !VIEWER_CONFIG.visuals.debug) {
+      this.jointRings[jointId].visible = true;
+      (this.jointRings[jointId].material as any).opacity = 0.85;
+      this.setJointRingFeedbackColor(jointId, hitPair ? 'collision' : (isLimitReached ? 'limit' : 'normal'));
+      if (!this.jointAnimations[jointId]) {
+        this.jointAnimations[jointId] = { startTime: performance.now(), duration: 500, isGesture: true };
+      } else {
+        this.jointAnimations[jointId].startTime = performance.now();
+        this.jointAnimations[jointId].isGesture = true;
+      }
+    }
+
+    this.syncAllJointTelemetry(jointId, isLimitReached, hitPair);
+    this.renderStatusHudDom();
   }
 
   resetAllJoints() {
     const now = performance.now();
-    this.JOINT_CONFIG.forEach(config => {
-      const obj = this.loadedJoints[config.id]; if (!obj) return;
-      let currentDeg = this.logicalTargets[config.id] ?? 0; let targetDeg = 0;
-      const limits = this.getDynamicLimits(config); if (limits === null) targetDeg = Math.round(currentDeg / 360) * 360; else targetDeg = 0;
-      this.logicalTargets[config.id] = targetDeg;
-      this.jointAnimations[config.id] = { startTime: now, startRad: obj.rotation[config.axis as 'x' | 'y' | 'z'], endRad: toRad(targetDeg), duration: 2000, showRing: false };
-      if (this.jointRings[config.id] && !VIEWER_CONFIG.visuals.debug) this.jointRings[config.id].visible = false;
+    this.lastCollisionPair = null;
+    this.JOINT_CONFIG.forEach(jointDef => {
+      const obj = this.loadedJoints[jointDef.id]; if (!obj) return;
+      const currentDeg = this.logicalTargets[jointDef.id] ?? 0;
+      let targetDeg = 0;
+      const limits = this.getDynamicLimits(jointDef);
+      if (limits === null) targetDeg = Math.round(currentDeg / 360) * 360;
+      else targetDeg = 0;
+      this.logicalTargets[jointDef.id] = targetDeg;
+      this.jointAnimations[jointDef.id] = {
+        startTime: now,
+        startRad: obj.rotation[jointDef.axis as 'x' | 'y' | 'z'],
+        endRad: toRad(targetDeg),
+        duration: 2000,
+        showRing: false
+      };
+      this.setJointRingFeedbackColor(jointDef.id, 'normal');
+      if (this.jointRings[jointDef.id] && !VIEWER_CONFIG.visuals.debug) this.jointRings[jointDef.id].visible = false;
     });
+    this.syncAllJointTelemetry();
+    this.renderStatusHudDom();
+  }
+
+  private getJointAxisLabel(jointId: string): string {
+    const map: Record<string, string> = {
+      lower_joint: '1축 (lower · Yaw)',
+      upper_joint: '2축 (upper · Pitch)',
+      arm_frame_joint: '3축 (arm_frame · Pitch)',
+      arm_pipe_joint: '4축 (arm_pipe · Roll)',
+      hand_joint: '5축 (hand · Pitch)'
+    };
+    return map[jointId] || jointId;
+  }
+
+  initJointTelemetry() {
+    this.jointTelemetry = {};
+    for (const jDef of this.JOINT_CONFIG) {
+      const deg = roundDeg(this.logicalTargets[jDef.id] ?? 0);
+      const baseLimits: [number, number] | null = jDef.limits
+        ? [roundDeg(Number(jDef.limits[0])), roundDeg(Number(jDef.limits[1]))]
+        : null;
+      const dyn = this.getDynamicLimits(jDef);
+      const dynamicLimits: [number, number] | null = dyn
+        ? [roundDeg(dyn[0]), roundDeg(dyn[1])]
+        : null;
+
+      this.jointTelemetry[jDef.id] = {
+        id: jDef.id,
+        label: this.getJointAxisLabel(jDef.id),
+        axis: jDef.axis,
+        currentDeg: deg,
+        targetDeg: deg,
+        baseLimits,
+        dynamicLimits,
+        recordedMin: deg,
+        recordedMax: deg,
+        isLimitReached: false,
+        isColliding: false,
+        collidingWith: null
+      };
+    }
+    this.publishTelemetryToStore();
+  }
+
+  private syncAllJointTelemetry(activeJointId?: string, activeLimitReached = false, hitPair: [string, string] | null = null) {
+    for (const jDef of this.JOINT_CONFIG) {
+      const tele = this.jointTelemetry[jDef.id];
+      if (!tele) continue;
+      const targetDeg = roundDeg(this.logicalTargets[jDef.id] ?? 0);
+      const dyn = this.getDynamicLimits(jDef);
+      tele.targetDeg = targetDeg;
+      tele.dynamicLimits = dyn ? [roundDeg(dyn[0]), roundDeg(dyn[1])] : null;
+      if (targetDeg < tele.recordedMin) tele.recordedMin = targetDeg;
+      if (targetDeg > tele.recordedMax) tele.recordedMax = targetDeg;
+
+      if (jDef.id === activeJointId) {
+        tele.isLimitReached = activeLimitReached;
+        tele.isColliding = Boolean(hitPair);
+        tele.collidingWith = hitPair
+          ? (hitPair[0] === jDef.id ? hitPair[1].replace('_joint', '') : hitPair[0].replace('_joint', ''))
+          : null;
+      } else if (dyn) {
+        tele.isLimitReached = targetDeg <= dyn[0] + 0.05 || targetDeg >= dyn[1] - 0.05;
+        tele.isColliding = false;
+        tele.collidingWith = null;
+      }
+    }
+    this.publishTelemetryToStore();
+  }
+
+  private publishTelemetryToStore() {
+    if (typeof window !== 'undefined') {
+      (window as any).__jointTelemetry = this.jointTelemetry;
+    }
+    try {
+      const store = useViewerStore as any;
+      if (typeof store.setState === 'function') {
+        store.setState({ jointTelemetry: { ...this.jointTelemetry } });
+      }
+    } catch (_) {}
+  }
+
+  /**
+   * 불필요한 constraint 수식을 모두 제거하고,
+   * 깔끔한 단일 축 기본 제한 변수(u_min, u_max, f_min, f_max, h_lim)만 남긴 슬림한 JSON 생성
+   */
+  exportCalibratedJsonConfig(): string {
+    const uTele = this.jointTelemetry['upper_joint'];
+    const fTele = this.jointTelemetry['arm_frame_joint'];
+    const hTele = this.jointTelemetry['hand_joint'];
+
+    const uMin = Math.round(uTele?.baseLimits?.[0] ?? uTele?.recordedMin ?? -90);
+    const uMax = Math.round(uTele?.baseLimits?.[1] ?? uTele?.recordedMax ?? 100);
+    const fMin = Math.round(fTele?.baseLimits?.[0] ?? fTele?.recordedMin ?? -210);
+    const fMax = Math.round(fTele?.baseLimits?.[1] ?? fTele?.recordedMax ?? 60);
+    const hLim = Math.round(
+      hTele?.baseLimits
+        ? Math.max(Math.abs(hTele.baseLimits[0]), Math.abs(hTele.baseLimits[1]))
+        : Math.max(Math.abs(hTele?.recordedMin ?? -90), Math.abs(hTele?.recordedMax ?? 90), 90)
+    );
+
+    const slimJson = {
+      variables: {
+        u_min: uMin,
+        u_max: uMax,
+        f_min: fMin,
+        f_max: fMax,
+        h_lim: hLim
+      },
+      joints: [
+        { id: 'lower', axis: 'y', limits: null },
+        { id: 'upper', axis: 'x', limits: ['$u_min', '$u_max'] },
+        { id: 'arm_frame', axis: 'x', limits: ['$f_min', '$f_max'] },
+        { id: 'arm_pipe', axis: 'z', limits: null },
+        { id: 'hand', axis: 'x', limits: ['-$h_lim', '$h_lim'] }
+      ]
+    };
+    return JSON.stringify(slimJson, null, 2);
+  }
+
+  captureCurrentAngleAsLimit(jointId: string, bound: 'min' | 'max') {
+    const normalizedId = jointId.endsWith('_joint') ? jointId : `${jointId}_joint`;
+    const jDef = this.JOINT_CONFIG.find(j => j.id === normalizedId);
+    const tele = this.jointTelemetry[normalizedId];
+    if (!jDef || !tele) return;
+
+    const cur = Math.round(tele.targetDeg);
+    if (!jDef.limits) jDef.limits = [-90, 90];
+    if (bound === 'min') jDef.limits[0] = cur;
+    else jDef.limits[1] = cur;
+
+    tele.baseLimits = [Number(jDef.limits[0]), Number(jDef.limits[1])];
+    tele.recordedMin = Math.min(tele.recordedMin, cur);
+    tele.recordedMax = Math.max(tele.recordedMax, cur);
+    this.syncAllJointTelemetry();
+    this.renderStatusHudDom();
+  }
+
+  toggleStatusHud(forceVisible?: boolean) {
+    this.statusHudVisible = forceVisible !== undefined ? forceVisible : !this.statusHudVisible;
+    this.renderStatusHudDom();
+  }
+
+  private initStatusHudDom() {
+    if (typeof document === 'undefined' || this.statusHudEl) return;
+    if (VIEWER_CONFIG.visuals.status_hud?.enabled === false) return;
+
+    const el = document.createElement('div');
+    el.id = 'robot-joint-status-hud';
+    Object.assign(el.style, {
+      position: 'fixed',
+      top: '16px',
+      right: '16px',
+      width: '350px',
+      backgroundColor: 'rgba(15, 23, 42, 0.90)',
+      backdropFilter: 'blur(10px)',
+      color: '#f8fafc',
+      fontFamily: 'monospace',
+      fontSize: '12px',
+      lineHeight: '1.45',
+      padding: '14px 16px',
+      borderRadius: '8px',
+      border: '1px solid rgba(0, 173, 29, 0.45)',
+      zIndex: '9999',
+      pointerEvents: 'auto',
+      userSelect: 'none',
+      boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+      display: 'none'
+    });
+
+    el.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement;
+      const action = target.getAttribute('data-hud-action');
+      if (!action) return;
+      e.stopPropagation();
+
+      if (action === 'toggle-bypass') {
+        this.isCalibrationBypass = !this.isCalibrationBypass;
+        this.renderStatusHudDom();
+      } else if (action === 'toggle-bvh') {
+        VIEWER_CONFIG.visuals.collision.enabled = !VIEWER_CONFIG.visuals.collision.enabled;
+        this.renderStatusHudDom();
+      } else if (action === 'auto-scan') {
+        this.autoScanPhysicalLimits();
+        target.textContent = '스캔 완료! (JSON 복사 가능)';
+        setTimeout(() => this.renderStatusHudDom(), 1200);
+      } else if (action === 'copy-json') {
+        const jsonStr = this.exportCalibratedJsonConfig();
+        if (navigator.clipboard) {
+          navigator.clipboard.writeText(jsonStr).catch(() => {});
+        }
+        console.log('[Slim Robot JSON Config]\n' + jsonStr);
+        target.textContent = '클립보드에 복사 완료!';
+        setTimeout(() => this.renderStatusHudDom(), 1200);
+      } else if (action === 'set-min' || action === 'set-max') {
+        const jId = target.getAttribute('data-joint-id');
+        if (jId) this.captureCurrentAngleAsLimit(jId, action === 'set-min' ? 'min' : 'max');
+      }
+    });
+
+    document.body.appendChild(el);
+    this.statusHudEl = el;
+  }
+
+  private renderStatusHudDom() {
+    if (!this.statusHudEl) return;
+    const appState = useViewerStore.getState().appState;
+    const shouldShow = this.statusHudVisible && appState !== 'MENU' && this.JOINT_CONFIG.length > 0 && VIEWER_CONFIG.visuals.status_hud?.enabled !== false;
+    this.statusHudEl.style.display = shouldShow ? 'block' : 'none';
+    if (!shouldShow) return;
+
+    const focusJoints = ['upper_joint', 'arm_frame_joint', 'hand_joint', 'lower_joint', 'arm_pipe_joint'];
+    const rowsHtml = focusJoints
+      .map(id => this.jointTelemetry[id])
+      .filter(Boolean)
+      .map(t => {
+        const isPitchControlled = t.id === 'upper_joint' || t.id === 'arm_frame_joint' || t.id === 'hand_joint';
+        const baseStr = t.baseLimits ? `[${t.baseLimits[0]}° ~ ${t.baseLimits[1]}°]` : '[제한없음]';
+        const statusBadge = t.isColliding
+          ? `<span style="color:#ff453a;font-weight:700;">물리접촉 정지 (${t.collidingWith})</span>`
+          : (t.isLimitReached ? `<span style="color:#ff9f0a;font-weight:700;">설정각도 도달</span>` : `<span style="color:#30d158;">정상</span>`);
+
+        let pct = 50;
+        if (t.baseLimits && t.baseLimits[1] > t.baseLimits[0]) {
+          pct = Math.max(0, Math.min(100, ((t.targetDeg - t.baseLimits[0]) / (t.baseLimits[1] - t.baseLimits[0])) * 100));
+        }
+
+        return `
+          <div style="margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.1);">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="color:${isPitchControlled ? '#7bff47' : '#94a3b8'};">${t.label}</strong>
+              ${statusBadge}
+            </div>
+            <div style="display:flex;justify-content:space-between;margin-top:3px;">
+              <span>현재각도: <b style="color:#fff;font-size:13px;">${t.targetDeg.toFixed(1)}°</b></span>
+              <span style="color:#38bdf8;">기본제한: ${baseStr}</span>
+            </div>
+            ${isPitchControlled ? `
+              <div style="height:5px;background:#1e293b;border-radius:3px;margin:4px 0;overflow:hidden;">
+                <div style="width:${pct.toFixed(1)}%;height:100%;background:${t.isColliding ? '#ff453a' : (t.isLimitReached ? '#ff9f0a' : '#00ad1d')};"></div>
+              </div>
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#94a3b8;">
+                <span>관측피크: [${t.recordedMin.toFixed(0)}°, ${t.recordedMax.toFixed(0)}°]</span>
+                <span>
+                  <span data-hud-action="set-min" data-joint-id="${t.id}" style="cursor:pointer;color:#cbd5e1;padding:1px 5px;border:1px solid #475569;border-radius:3px;margin-right:3px;">현재각→Min</span>
+                  <span data-hud-action="set-max" data-joint-id="${t.id}" style="cursor:pointer;color:#cbd5e1;padding:1px 5px;border:1px solid #475569;border-radius:3px;">현재각→Max</span>
+                </span>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      })
+      .join('');
+
+    const bvhEnabled = VIEWER_CONFIG.visuals.collision?.enabled !== false;
+    const collisionAlert = this.lastCollisionPair
+      ? `<div style="background:rgba(255,59,48,0.22);border:1px solid #ff453a;color:#ff6961;padding:5px 8px;border-radius:4px;margin-bottom:8px;font-weight:700;">
+           파츠 접촉으로 멈춤: ${this.lastCollisionPair[0].replace('_joint', '')} ↔ ${this.lastCollisionPair[1].replace('_joint', '')}
+         </div>`
+      : '';
+
+    this.statusHudEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(0,173,29,0.4);">
+        <span style="font-weight:700;color:#00ff24;font-size:13px;">JOINT STATUS &amp; CALIBRATOR</span>
+        <span style="color:#94a3b8;font-size:11px;">${this.currentFPS} FPS (F2 숨김)</span>
+      </div>
+      ${collisionAlert}
+      ${rowsHtml}
+      <div style="display:flex;gap:6px;margin-top:8px;">
+        <div data-hud-action="toggle-bvh" style="flex:1;text-align:center;cursor:pointer;padding:5px 4px;border-radius:4px;background:${bvhEnabled ? 'rgba(0,173,29,0.25)' : 'rgba(100,116,139,0.25)'};border:1px solid ${bvhEnabled ? '#00ad1d' : '#64748b'};color:#fff;font-size:11px;">
+          BVH 물리충돌: ${bvhEnabled ? 'ON' : 'OFF'}
+        </div>
+        <div data-hud-action="toggle-bypass" style="flex:1;text-align:center;cursor:pointer;padding:5px 4px;border-radius:4px;background:${this.isCalibrationBypass ? 'rgba(255,159,10,0.3)' : 'rgba(100,116,139,0.25)'};border:1px solid ${this.isCalibrationBypass ? '#ff9f0a' : '#64748b'};color:#fff;font-size:11px;">
+          기본제한 무시: ${this.isCalibrationBypass ? 'ON' : 'OFF'}
+        </div>
+      </div>
+      <div data-hud-action="auto-scan" style="margin-top:6px;text-align:center;cursor:pointer;padding:6px;border-radius:4px;background:#1e3a8a;border:1px solid #3b82f6;color:#fff;font-weight:700;font-size:11.5px;">
+        2·3·5축 물리 한계각 1초 자동 스캔 (Auto-Scan)
+      </div>
+      <div data-hud-action="copy-json" style="margin-top:6px;text-align:center;cursor:pointer;padding:6px;border-radius:4px;background:#00ad1d;color:#052e16;font-weight:700;font-size:11.5px;">
+        슬림화된 JSON 설정값 복사 (Copy Slim JSON)
+      </div>
+    `;
   }
 }
 
 export const threeEngine = new ThreeEngine();
 
-// Window reference mapping for callbacks
 declare global { interface Window { viewerController: any; } }

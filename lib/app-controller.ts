@@ -5,6 +5,7 @@ import { VIEWER_CONFIG } from './config';
 import { GestureRecognizer } from "@mediapipe/tasks-vision";
 import * as THREE from 'three';
 import { handEngine } from './hand-engine';
+import { assetSizeResolver } from './asset-size-resolver';
 
 export class AppController {
     webcamRunning = false;
@@ -48,9 +49,12 @@ export class AppController {
         store.setLoading(true);
 
         try {
-            await this.runLoadingStep("Core Engine", 45, (cb) => mediaPipeEngine.load(cb));
-            await this.runLoadingStep("Environment", 75, (cb) => threeEngine.loadEnvAssets(cb));
-            await this.runLoadingStep("Robots", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
+            // 에셋 실제 용량에 비례한 실시간 동적 로딩 % 구간 계산
+            const menuTargets = await assetSizeResolver.resolveMenuLoadingTargets();
+
+            await this.runLoadingStep("Core Engine", menuTargets.coreTarget, (cb) => mediaPipeEngine.load(cb));
+            await this.runLoadingStep("Environment", menuTargets.envTarget, (cb) => threeEngine.loadEnvAssets(cb));
+            await this.runLoadingStep("Robots", menuTargets.robotsTarget, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
 
             store.setAppState('MENU');
             this.applyUIState();

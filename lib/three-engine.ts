@@ -990,7 +990,7 @@ class ThreeEngine {
         }
       }
       this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
-      this.buildMenuGallery();
+      await this.buildMenuGallery(onProgress);
       onProgress(100);
     } catch (e) {
       console.error("[DEBUG] 카탈로그 로드 실패:", e);
@@ -1007,7 +1007,7 @@ class ThreeEngine {
     return shape;
   }
 
-  buildMenuGallery() {
+  async buildMenuGallery(onProgress?: (p: number) => void): Promise<void> {
     const RADIUS = 3.0; const Y_STEP = -0.7; const THETA_STEP = 0.6; const TOTAL_COUNT = this.CATALOG_DATA.length;
     const panelWidth = 1.2; const panelHeight = 1.2; const shape = this.createRoundedRectShape(panelWidth, panelHeight, 0.05);
     const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 5 });
@@ -1020,12 +1020,56 @@ class ThreeEngine {
     }
     uvAttribute.needsUpdate = true;
 
+    if (TOTAL_COUNT === 0) {
+      onProgress?.(100);
+      return;
+    }
+
+    let loadedCount = 0;
+    const updateProgress = () => {
+      loadedCount++;
+      const pct = Math.min(100, Math.round((loadedCount / TOTAL_COUNT) * 100));
+      onProgress?.(pct);
+    };
+
+    const imagePromises: Promise<void>[] = [];
+
     this.CATALOG_DATA.forEach((item, index) => {
       const theta = index * THETA_STEP; const x = RADIUS * Math.sin(theta); const z = RADIUS * Math.cos(theta); const y = index * Y_STEP;
       const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512; const ctx = canvas.getContext('2d')!;
       const texture = new THREE.CanvasTexture(canvas); texture.minFilter = THREE.LinearFilter; texture.magFilter = THREE.LinearFilter; texture.colorSpace = THREE.SRGBColorSpace;
       const img = new Image();
       img.crossOrigin = 'anonymous';
+
+      const imgPromise = new Promise<void>((res) => {
+        let isDone = false;
+        const done = () => {
+          if (!isDone) {
+            isDone = true;
+            updateProgress();
+            res();
+          }
+        };
+        img.onload = () => {
+          const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.025)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
+          baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
+          const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
+          const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
+          baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
+          const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
+          drawContent(item.name);
+          done();
+        };
+        img.onerror = () => {
+          baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
+          drawContent(item.name);
+          done();
+        };
+        // 안전 타임아웃 3초 (네트워크 지연 시 무한대기 방지)
+        setTimeout(done, 3000);
+      });
+      imagePromises.push(imgPromise);
+
       img.src = `${ASSETS_BASE_URL}textures/${item.id}.webp`;
       const baseCanvas = document.createElement('canvas'); baseCanvas.width = 512; baseCanvas.height = 512; const baseCtx = baseCanvas.getContext('2d')!;
 
@@ -1075,6 +1119,7 @@ class ThreeEngine {
       this.menuGroup.add(mesh);
     });
     this.menuGroup.position.set(0, 0, -5.0); this.menuGroup.rotation.set(0, 0, 0);
+    await Promise.all(imagePromises);
   }
 
   async loadEnvAssets(onProgress: (p: number) => void) {

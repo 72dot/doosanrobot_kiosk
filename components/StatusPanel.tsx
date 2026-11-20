@@ -153,7 +153,7 @@ export function StatusPanel() {
         
         {appState === 'VIEWER' && (
           <>
-            <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] block">ROBOT STATUS</span>
+            <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] block font-bold">ROBOT STATUS</span>
             <div id="robot-col" className="grid grid-cols-[1fr_1fr_1fr] gap-[5px] mb-[10px]">
               <div><span className="label text-[var(--color4)] mr-[5px]">X Axis</span><span>{(-toDeg(targetRotationX)).toFixed(1)}</span>°</div>
               <div><span className="label text-[var(--color4)] mr-[5px]">Y Axis</span><span>{toDeg(targetRotationY).toFixed(1)}</span>°</div>
@@ -196,7 +196,7 @@ export function StatusPanel() {
           </>
         )}
 
-        <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] block">HAND GESTURE</span>
+        <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] block font-bold">HAND GESTURE</span>
         <div id="gesture-col" className="grid grid-cols-[1fr_1fr_1fr] gap-[5px]">
             <div><span className="label text-[var(--color4)] mr-[5px]">ACTION</span><span ref={modeRef}>Ready</span></div>
             <div>
@@ -228,7 +228,7 @@ export function StatusPanel() {
           style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.72) 0%, rgba(240, 248, 244, 0.65) 100%)', backdropFilter: 'blur(12px) saturate(1.2)' }}
         >
           <span className="panel-section-title text-[var(--color4)] mb-[8px] border-b border-[rgba(180,180,180,.5)] pb-[5px] flex justify-between items-center font-bold">
-            <span>JOINT ANGLES &amp; CALIBRATOR</span>
+            <span className="font-bold">JOINT ANGLES &amp; CALIBRATOR</span>
             <span className="text-[0.62rem] text-[var(--color4)]/80 font-normal">Toggle [J]</span>
           </span>
 
@@ -343,8 +343,8 @@ export function StatusPanel() {
       {isRenderStatusOpen && renderStats && (
         <div id="render-status" className="absolute bottom-[30px] right-[30px] text-[var(--color1)] text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)] animate-fade-in"
              style={{ background: 'linear-gradient(135deg, rgba(235, 245, 255, 0.3) 0%, rgba(255, 255, 255, 0.2) 50%, rgba(235, 255, 245, 0.3) 100%)', backdropFilter: 'blur(10px) saturate(1.2)' }}>
-          <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] flex justify-between items-center">
-            <span>RENDER STATUS</span>
+          <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] flex justify-between items-center font-bold">
+            <span className="font-bold">RENDER STATUS</span>
             <span className="text-[0.6rem] text-[var(--color4)]/80 font-normal">Toggle [R]</span>
           </span>
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">

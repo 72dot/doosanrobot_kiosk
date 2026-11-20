@@ -89,7 +89,7 @@ export function Preloader() {
         <div className="text-[4rem] h-[1em] flex items-end ml-[0.1em] relative top-[10px]">%</div>
       </div>
 
-      <div id="preloader-log" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-center w-[300px] z-20">
+      <div id="preloader-log" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-center w-[300px] z-20 text-[var(--color4)]">
         {loadingLog.map((log, i) => (
           <LogItem key={i} log={log} />
         ))}

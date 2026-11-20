@@ -362,27 +362,27 @@ export function StatusPanel() {
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Triangles</span>
-              <span className="font-mono">{renderStats.triangles.toLocaleString()}</span>
+              <span className="font-mono font-bold text-[#00a141]">{renderStats.triangles.toLocaleString()}</span>
             </div>
             <div>
-              <span className="label text-[var(--color4)] mr-[5px]">Calls</span>
-              <span className="font-mono">{renderStats.calls}</span>
+              <span className="label text-[var(--color4)] mr-[5px]">Vertices</span>
+              <span className="font-mono">{renderStats.vertices.toLocaleString()}</span>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
-              <span className="label text-[var(--color4)] mr-[5px]">Geometries</span>
-              <span className="font-mono">{renderStats.geometries}</span>
+              <span className="label text-[var(--color4)] mr-[5px]">Objects</span>
+              <span className="font-mono">{renderStats.objects}</span>
             </div>
             <div>
-              <span className="label text-[var(--color4)] mr-[5px]">Textures</span>
-              <span className="font-mono">{renderStats.textures}</span>
+              <span className="label text-[var(--color4)] mr-[5px]">Shaders</span>
+              <span className="font-mono">{renderStats.programs}</span>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-[5px]">
             <div>
-              <span className="label text-[var(--color4)] mr-[5px]">Shaders</span>
-              <span className="font-mono">{renderStats.programs}</span>
+              <span className="label text-[var(--color4)] mr-[5px]">Draw Calls</span>
+              <span className="font-mono">{renderStats.calls}</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Resolution</span>

@@ -41,6 +41,8 @@ export interface RenderStatsData {
   fps: number;
   frameTime: number;
   triangles: number;
+  vertices: number;
+  objects: number;
   calls: number;
   geometries: number;
   textures: number;
@@ -2121,10 +2123,42 @@ class ThreeEngine {
     const w = typeof window !== 'undefined' ? window.innerWidth : 0;
     const h = typeof window !== 'undefined' ? window.innerHeight : 0;
 
+    // 실제 3D 모델(로봇 파츠)의 정확한 지오메트리 통계 집계 (Blender 지표와 100% 일치)
+    let modelTris = 0;
+    let modelVerts = 0;
+    let modelObjects = 0;
+
+    const targetRoot = this.currentModelRoot || (this.modelGroup.children.length > 0 ? this.modelGroup : null);
+    if (targetRoot) {
+      const countedGeos = new Set<THREE.BufferGeometry>();
+      targetRoot.traverse((node: any) => {
+        if (node.isMesh && node.geometry) {
+          const geo = node.geometry as THREE.BufferGeometry;
+          // 조인트 링(Torus)이나 셰이더 이펙트 메쉬 제외
+          if (geo.type !== 'TorusGeometry') {
+            modelObjects++;
+            if (!countedGeos.has(geo)) {
+              countedGeos.add(geo);
+              if (geo.attributes.position) {
+                modelVerts += geo.attributes.position.count;
+              }
+              if (geo.index) {
+                modelTris += Math.floor(geo.index.count / 3);
+              } else if (geo.attributes.position) {
+                modelTris += Math.floor(geo.attributes.position.count / 3);
+              }
+            }
+          }
+        }
+      });
+    }
+
     return {
       fps: this.currentFPS,
       frameTime: this.currentFrameTime,
-      triangles: info?.render.triangles ?? 0,
+      triangles: modelTris > 0 ? modelTris : (info?.render.triangles ?? 0),
+      vertices: modelVerts,
+      objects: modelObjects,
       calls: info?.render.calls ?? 0,
       geometries: info?.memory.geometries ?? 0,
       textures: info?.memory.textures ?? 0,

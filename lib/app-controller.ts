@@ -48,9 +48,9 @@ export class AppController {
         store.setLoading(true);
 
         try {
-            await this.runLoadingStep("TaskVision", 45, (cb) => mediaPipeEngine.load(cb));
+            await this.runLoadingStep("Core Engine", 45, (cb) => mediaPipeEngine.load(cb));
             await this.runLoadingStep("Environment", 75, (cb) => threeEngine.loadEnvAssets(cb));
-            await this.runLoadingStep("Products", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
+            await this.runLoadingStep("Robots", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
 
             store.setAppState('MENU');
             this.applyUIState();
@@ -158,7 +158,7 @@ export class AppController {
         threeEngine.currentHoverMesh = null;
 
         state.setLoadingPercent(0);
-        await this.runLoadingStep("Products", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
+        await this.runLoadingStep("Robots", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
 
         state.setAppState('MENU'); this.applyUIState();
 
@@ -210,7 +210,7 @@ export class AppController {
         threeEngine.clearViewerMemory();
         VIEWER_CONFIG.modelFile = modelId + '.glb'; VIEWER_CONFIG.configFile = modelId + '.json'; VIEWER_CONFIG.title = modelName;
         state.setLoadingPercent(0);
-        await this.runLoadingStep("3D Model", 100, (cb) => threeEngine.loadModelAssets(cb, VIEWER_CONFIG.modelFile));
+        await this.runLoadingStep("Robot Parts", 100, (cb) => threeEngine.loadModelAssets(cb, VIEWER_CONFIG.modelFile));
         state.setAppState('VIEWER'); state.setTargetZoomPercent(100); threeEngine.currentZoomPercent = 100; state.setTargetPosition(0, 0); state.setTargetRotation(0, 0, 0); this.applyUIState();
         
         await new Promise(r => setTimeout(r, 200));

@@ -669,6 +669,8 @@ class ThreeEngine {
   overlayProgress = 0;
   OVERLAY_DURATION = 1000;
 
+  menuThumbnailCache = new Map<string, HTMLImageElement>();
+
   transitionData = {
     isActive: false, mode: null as string | null, mesh: null as any, meshId: null as string | null, meshName: null as string | null, startTime: 0, duration: 1000,
     startWorldPos: new THREE.Vector3(), startWorldRot: new THREE.Quaternion(), startWorldScale: new THREE.Vector3(),
@@ -1034,45 +1036,14 @@ class ThreeEngine {
       onProgress?.(pct);
     };
 
+    // 동일 썸네일 중복 다운로드 방지용 이미지 캐시
+    const sharedImageCache = this.menuThumbnailCache;
     const imagePromises: Promise<void>[] = [];
 
     this.CATALOG_DATA.forEach((item, index) => {
       const theta = index * THETA_STEP; const x = RADIUS * Math.sin(theta); const z = RADIUS * Math.cos(theta); const y = index * Y_STEP;
       const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512; const ctx = canvas.getContext('2d')!;
       const texture = new THREE.CanvasTexture(canvas); texture.minFilter = THREE.LinearFilter; texture.magFilter = THREE.LinearFilter; texture.colorSpace = THREE.SRGBColorSpace;
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-
-      const imgPromise = new Promise<void>((res) => {
-        let isDone = false;
-        const done = () => {
-          if (!isDone) {
-            isDone = true;
-            updateProgress();
-            res();
-          }
-        };
-        img.onload = () => {
-          const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.025)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
-          baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
-          const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
-          const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-          baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
-          const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
-          drawContent(item.name);
-          done();
-        };
-        img.onerror = () => {
-          baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
-          drawContent(item.name);
-          done();
-        };
-        // 안전 타임아웃 3초 (네트워크 지연 시 무한대기 방지)
-        setTimeout(done, 3000);
-      });
-      imagePromises.push(imgPromise);
-
-      img.src = `${ASSETS_BASE_URL}textures/${item.id}.webp`;
       const baseCanvas = document.createElement('canvas'); baseCanvas.width = 512; baseCanvas.height = 512; const baseCtx = baseCanvas.getContext('2d')!;
 
       const drawContent = (textData: any) => {
@@ -1084,7 +1055,7 @@ class ThreeEngine {
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
 
-      img.onload = () => {
+      const paintCardImage = (img: HTMLImageElement) => {
         const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.025)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
@@ -1093,7 +1064,69 @@ class ThreeEngine {
         const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
         drawContent(item.name);
       };
-      img.onerror = () => { baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256); drawContent(item.name); };
+
+      const paintNoImage = () => {
+        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
+        drawContent(item.name);
+      };
+
+      const imgUrl = `${ASSETS_BASE_URL}textures/${item.id}.webp`;
+
+      const imgPromise = new Promise<void>((res) => {
+        let isDone = false;
+        const done = () => {
+          if (!isDone) {
+            isDone = true;
+            updateProgress();
+            res();
+          }
+        };
+
+        const cachedImg = sharedImageCache.get(imgUrl);
+        if (cachedImg && cachedImg.complete && cachedImg.naturalWidth > 0) {
+          paintCardImage(cachedImg);
+          done();
+          return;
+        }
+
+        const img = cachedImg || new Image();
+        if (!cachedImg) {
+          img.crossOrigin = 'anonymous';
+          sharedImageCache.set(imgUrl, img);
+        }
+
+        if (img.complete && img.naturalWidth > 0) {
+          paintCardImage(img);
+          done();
+          return;
+        }
+
+        const onLoad = () => {
+          paintCardImage(img);
+          done();
+        };
+
+        const onError = () => {
+          paintNoImage();
+          done();
+        };
+
+        img.addEventListener('load', onLoad, { once: true });
+        img.addEventListener('error', onError, { once: true });
+
+        if (!cachedImg) {
+          img.src = imgUrl;
+        }
+
+        // 안전 타임아웃 1.5초 (느린 네트워크나 지연 시 무한대기 방지)
+        setTimeout(() => {
+          if (!isDone) {
+            paintNoImage();
+            done();
+          }
+        }, 1500);
+      });
+      imagePromises.push(imgPromise);
 
       const glassParams = {
         color: 0xffffff,
@@ -1116,7 +1149,7 @@ class ThreeEngine {
 
       mesh.position.set(x, y, z); mesh.lookAt(0, y, 0); mesh.rotation.y += Math.PI;
       const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
-      mesh.userData = { isMenuItem: true, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos };
+      mesh.userData = { isMenuItem: true, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos, finalRot: mesh.rotation.clone() };
       if (this.isFirstMenuLoad) { mesh.position.copy(offsetPos); glassFaceMat.opacity = 0; glassSideMat.opacity = 0; } else { mesh.position.copy(finalPos); }
       this.menuGroup.add(mesh);
     });
@@ -2524,11 +2557,84 @@ class ThreeEngine {
         const eased = proxy.p;
         this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetWorldPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
         const flashFactor = Math.pow(1.0 - eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
-        this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
-        this.menuGroup.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
+        this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
+        this.menuGroup.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
       },
-      onComplete: () => { this.transitionData.isActive = false; this.menuGroup.attach(this.transitionData.mesh); this.transitionData.mesh.position.copy(this.transitionData.targetLocalPos); this.transitionData.mesh.rotation.copy(this.transitionData.targetLocalRot); this.transitionData.mesh.scale.copy(this.transitionData.targetLocalScale); this.transitionData.meshId = null; }
+      onComplete: () => {
+        this.transitionData.isActive = false;
+        if (this.transitionData.mesh) {
+          this.menuGroup.attach(this.transitionData.mesh);
+          this.transitionData.mesh.position.copy(this.transitionData.targetLocalPos);
+          this.transitionData.mesh.rotation.copy(this.transitionData.targetLocalRot);
+          this.transitionData.mesh.scale.copy(this.transitionData.targetLocalScale);
+          this.transitionData.mesh = null;
+        }
+        this.transitionData.meshId = null;
+        this.resetMenuCardVisuals();
+      }
     });
+  }
+
+  restoreTransitionCard() {
+    if (this.transitionData.mesh) {
+      const mesh = this.transitionData.mesh;
+      if (mesh.parent !== this.menuGroup) {
+        this.menuGroup.attach(mesh);
+      }
+      if (mesh.userData && mesh.userData.finalPos) {
+        mesh.position.copy(mesh.userData.finalPos);
+        if (mesh.userData.finalRot) {
+          mesh.rotation.copy(mesh.userData.finalRot);
+        } else {
+          mesh.lookAt(0, mesh.userData.finalPos.y, 0);
+          mesh.rotation.y += Math.PI;
+        }
+      }
+      mesh.scale.set(1, 1, 1);
+      mesh.traverse((child: any) => {
+        if (child.isMesh) {
+          const materials = Array.isArray(child.material) ? child.material : [child.material];
+          materials.forEach((m: any) => {
+            if (m.emissive) {
+              m.emissive.set(0x000000);
+              m.emissiveIntensity = 0;
+            }
+            if (m.opacity !== undefined) m.opacity = 1.0;
+          });
+        }
+      });
+      this.transitionData.mesh = null;
+    }
+  }
+
+  resetMenuCardVisuals() {
+    this.bloomPass.strength = 0.2;
+    if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.menuGroup) {
+      this.restoreTransitionCard();
+    }
+    this.menuGroup.traverse((child: any) => {
+      if (child.isMesh && child.userData && child.userData.isMenuItem) {
+        if (child.userData.finalPos) {
+          child.position.copy(child.userData.finalPos);
+          if (child.userData.finalRot) {
+            child.rotation.copy(child.userData.finalRot);
+          } else {
+            child.lookAt(0, child.userData.finalPos.y, 0);
+            child.rotation.y += Math.PI;
+          }
+        }
+        child.scale.set(1, 1, 1);
+        const materials = Array.isArray(child.material) ? child.material : [child.material];
+        materials.forEach((m: any) => {
+          if (m.emissive) {
+            m.emissive.set(0x000000);
+            m.emissiveIntensity = 0;
+          }
+          if (m.opacity !== undefined) m.opacity = 1.0;
+        });
+      }
+    });
+    this.transitionData.isActive = false;
   }
 
   startTransitionToViewer(mesh: any) {

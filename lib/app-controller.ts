@@ -151,18 +151,21 @@ export class AppController {
 
         threeEngine.clearViewerMemory();
 
-        while (threeEngine.menuGroup.children.length > 0) {
-            const child: any = threeEngine.menuGroup.children[0];
-            if (child.geometry) child.geometry.dispose();
-            if (child.material) { if (Array.isArray(child.material)) child.material.forEach((m: any) => m.dispose()); else child.material.dispose(); }
-            threeEngine.menuGroup.remove(child);
-        }
-
         threeEngine.menuHoverFades.clear();
         threeEngine.currentHoverMesh = null;
+        threeEngine.resetMenuCardVisuals();
 
-        state.setLoadingPercent(0);
-        await this.runLoadingStep("Robots", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
+        // 메뉴 갤러리가 비어있거나 카드 개수가 다르면 새로 로드하고, 정상이면 캐시된 갤러리 즉시 재사용
+        if (threeEngine.menuGroup.children.length === 0 || (threeEngine.CATALOG_DATA.length > 0 && threeEngine.menuGroup.children.length !== threeEngine.CATALOG_DATA.length)) {
+            state.setLoadingPercent(0);
+            await this.runLoadingStep("Robots", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
+        } else {
+            // 이미 갤러리가 구성되어 있으므로 0% 정체 없이 즉시 100% 완료 처리
+            state.addLoadingLog("Robots");
+            state.setLoadingPercent(100);
+            state.updateLoadingLog("Robots", true, `${threeEngine.CATALOG_DATA.length} OK`);
+            await new Promise(r => setTimeout(r, 150));
+        }
 
         state.setAppState('MENU'); this.applyUIState();
 
@@ -170,15 +173,46 @@ export class AppController {
         threeEngine.menuGroup.position.y = -(threeEngine.targetScrollIndex * Y_STEP);
         threeEngine.menuGroup.rotation.y = -(threeEngine.targetScrollIndex * THETA_STEP);
 
+        // 이전에 선택되어 뷰어로 넘어갔던 카드 메쉬를 메뉴 갤러리의 원래 위치로 복귀
         if (threeEngine.transitionData.meshId) {
             let foundMesh = threeEngine.menuGroup.children.find(m => m.userData.id === threeEngine.transitionData.meshId);
             if (foundMesh) {
-                threeEngine.transitionData.isActive = true; threeEngine.transitionData.mode = 'toMenu'; threeEngine.transitionData.mesh = foundMesh;
-                threeEngine.transitionData.targetLocalPos.copy(foundMesh.position); threeEngine.transitionData.targetLocalRot.copy(foundMesh.rotation); threeEngine.transitionData.targetLocalScale.copy(foundMesh.scale);
-                threeEngine.scene.attach(foundMesh); foundMesh.position.set(0, 0, -2.5); foundMesh.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI); foundMesh.scale.set(4, 4, 4);
+                threeEngine.transitionData.isActive = true;
+                threeEngine.transitionData.mode = 'toMenu';
+                threeEngine.transitionData.mesh = foundMesh;
+                threeEngine.transitionData.targetLocalPos.copy(foundMesh.userData.finalPos || foundMesh.position);
+                if (foundMesh.userData.finalRot) {
+                    threeEngine.transitionData.targetLocalRot.copy(foundMesh.userData.finalRot);
+                } else {
+                    threeEngine.transitionData.targetLocalRot.copy(foundMesh.rotation);
+                }
+                threeEngine.transitionData.targetLocalScale.set(1, 1, 1);
+                threeEngine.scene.attach(foundMesh);
+                foundMesh.position.set(0, 0, -2.5);
+                foundMesh.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+                foundMesh.scale.set(4, 4, 4);
                 threeEngine.bloomPass.strength = 3.0;
-                foundMesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = 20; }); } });
-                threeEngine.transitionData.startWorldPos.set(0, 0, -2.5); threeEngine.transitionData.startWorldRot.copy(foundMesh.quaternion); threeEngine.transitionData.startWorldScale.set(4, 4, 4);
+                foundMesh.traverse((child: any) => {
+                    if (child.isMesh) {
+                        const materials = Array.isArray(child.material) ? child.material : [child.material];
+                        materials.forEach((m: any) => {
+                            m.emissive.set(0xffffff);
+                            m.emissiveIntensity = 20;
+                        });
+                    }
+                });
+                threeEngine.menuGroup.traverse((child: any) => {
+                    if (child.isMesh) {
+                        const materials = Array.isArray(child.material) ? child.material : [child.material];
+                        materials.forEach((m: any) => {
+                            m.emissive.set(0xffffff);
+                            m.emissiveIntensity = 20;
+                        });
+                    }
+                });
+                threeEngine.transitionData.startWorldPos.set(0, 0, -2.5);
+                threeEngine.transitionData.startWorldRot.copy(foundMesh.quaternion);
+                threeEngine.transitionData.startWorldScale.set(4, 4, 4);
             }
         }
 
@@ -205,12 +239,8 @@ export class AppController {
         await new Promise(resolve => setTimeout(resolve, 400));
 
         threeEngine.bloomPass.strength = 0.2;
-        if (threeEngine.transitionData.mesh && threeEngine.transitionData.mesh.parent === threeEngine.scene) {
-            threeEngine.scene.remove(threeEngine.transitionData.mesh);
-            if (threeEngine.transitionData.mesh.geometry) threeEngine.transitionData.mesh.geometry.dispose();
-            if (threeEngine.transitionData.mesh.material) { if (Array.isArray(threeEngine.transitionData.mesh.material)) threeEngine.transitionData.mesh.material.forEach((m: any) => m.dispose()); else threeEngine.transitionData.mesh.material.dispose(); }
-            threeEngine.transitionData.mesh = null;
-        }
+        threeEngine.restoreTransitionCard();
+        threeEngine.resetMenuCardVisuals();
         threeEngine.clearViewerMemory();
         VIEWER_CONFIG.modelFile = modelId + '.glb'; VIEWER_CONFIG.configFile = modelId + '.json'; VIEWER_CONFIG.title = modelName;
         state.setLoadingPercent(0);

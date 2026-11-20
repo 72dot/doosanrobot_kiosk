@@ -2990,7 +2990,7 @@ class ThreeEngine {
     this.statusHudEl.style.display = shouldShow ? 'block' : 'none';
     if (!shouldShow) return;
 
-    const focusJoints = ['upper_joint', 'arm_frame_joint', 'hand_joint', 'lower_joint', 'arm_pipe_joint'];
+    const focusJoints = ['lower_joint', 'upper_joint', 'arm_frame_joint', 'arm_pipe_joint', 'hand_joint'];
     const rowsHtml = focusJoints
       .map(id => this.jointTelemetry[id])
       .filter(Boolean)

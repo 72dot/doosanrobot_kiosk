@@ -127,7 +127,7 @@ export function StatusPanel() {
   };
 
   const year = new Date().getFullYear();
-  const focusJointIds = ['upper_joint', 'arm_frame_joint', 'hand_joint', 'lower_joint', 'arm_pipe_joint'];
+  const focusJointIds = ['lower_joint', 'upper_joint', 'arm_frame_joint', 'arm_pipe_joint', 'hand_joint'];
   const jointList = focusJointIds.map(id => jointTelemetry[id]).filter(Boolean);
 
   // 로봇 관절 상태 판별: COLLISION(물리 접촉) > LIMIT(각도 제한 도달) > SAFE(안전)

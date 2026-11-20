@@ -699,31 +699,33 @@ class ThreeEngine {
     this.camera.layers.enable(1);
     this.menuRaycaster.layers.set(1);
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.15);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.45);
     this.viewerLightGroup.add(ambientLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.8);
-    keyLight.position.set(6, 8, 6);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    keyLight.position.set(2.2, 3.2, 2.2);
+    keyLight.target.position.set(0, 0.25, 0);
+    this.viewerLightGroup.add(keyLight.target);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 2048;
     keyLight.shadow.mapSize.height = 2048;
-    keyLight.shadow.bias = -0.00005;
-    keyLight.shadow.normalBias = 0.035;
-    keyLight.shadow.camera.near = 0.5;
-    keyLight.shadow.camera.far = 20;
-    keyLight.shadow.camera.left = -3.5;
-    keyLight.shadow.camera.right = 3.5;
-    keyLight.shadow.camera.top = 4.0;
-    keyLight.shadow.camera.bottom = -1.5;
+    keyLight.shadow.bias = -0.0001;
+    keyLight.shadow.normalBias = 0.008;
+    keyLight.shadow.camera.near = 1.0;
+    keyLight.shadow.camera.far = 6.0;
+    keyLight.shadow.camera.left = -0.65;
+    keyLight.shadow.camera.right = 0.65;
+    keyLight.shadow.camera.top = 0.85;
+    keyLight.shadow.camera.bottom = -0.15;
     this.viewerLightGroup.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xd0e0ff, 0.7);
-    fillLight.position.set(-6, 2, 4);
+    const fillLight = new THREE.DirectionalLight(0xd0e0ff, 0.8);
+    fillLight.position.set(-3.0, 1.5, 2.0);
     fillLight.castShadow = false;
     this.viewerLightGroup.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, 2.0);
-    rimLight.position.set(0, 5, -8);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    rimLight.position.set(0, 3.5, -4.5);
     rimLight.castShadow = false;
     this.viewerLightGroup.add(rimLight);
 
@@ -799,7 +801,7 @@ class ThreeEngine {
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.setClearColor(0x000000, 0.0);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
 
     if (handContainer) {
@@ -1162,7 +1164,7 @@ class ThreeEngine {
       new HDRLoader().setPath(VIEWER_CONFIG.envPath).load(VIEWER_CONFIG.envFile, (env) => {
         env.mapping = THREE.EquirectangularReflectionMapping;
         this.scene.environment = env;
-        (this.scene as any).environmentIntensity = 0.3;
+        (this.scene as any).environmentIntensity = 0.45;
         onProgress(100);
         resolve();
       }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
@@ -2022,6 +2024,13 @@ class ThreeEngine {
             } else {
               m.castShadow = true;
               m.receiveShadow = true;
+              if (m.material) {
+                if (Array.isArray(m.material)) {
+                  m.material.forEach((mat: any) => { mat.shadowSide = THREE.BackSide; });
+                } else {
+                  m.material.shadowSide = THREE.BackSide;
+                }
+              }
               if (m.material.isMeshStandardMaterial || m.material.isMeshPhysicalMaterial) {
                 const matName = (m.material.name || '').toLowerCase();
                 const nodeName = (m.name || '').toLowerCase();

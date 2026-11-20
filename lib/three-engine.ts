@@ -729,34 +729,45 @@ class ThreeEngine {
     rimLight.castShadow = false;
     this.viewerLightGroup.add(rimLight);
 
-    const menuAmbient = new THREE.AmbientLight(0xffffff, 4.0);
+    const menuAmbient = new THREE.AmbientLight(0xffffff, 1.4);
     this.menuLightGroup.add(menuAmbient);
 
-    const menuKeyLight = new THREE.DirectionalLight(0xffffff, 7.5);
-    menuKeyLight.position.set(0, 1.2, 2.5);
-    menuKeyLight.target.position.set(0, 0, -2);
+    const menuKeyLight = new THREE.DirectionalLight(0xffffff, 8.5);
+    menuKeyLight.position.set(2.2, 4.2, 0.8);
+    menuKeyLight.target.position.set(-0.4, 0.0, -4.8);
+    menuKeyLight.castShadow = true;
+    menuKeyLight.shadow.mapSize.width = 2048;
+    menuKeyLight.shadow.mapSize.height = 2048;
+    menuKeyLight.shadow.bias = -0.0001;
+    menuKeyLight.shadow.normalBias = 0.015;
+    menuKeyLight.shadow.camera.near = 1.0;
+    menuKeyLight.shadow.camera.far = 14.0;
+    menuKeyLight.shadow.camera.left = -4.0;
+    menuKeyLight.shadow.camera.right = 4.0;
+    menuKeyLight.shadow.camera.top = 3.5;
+    menuKeyLight.shadow.camera.bottom = -3.5;
     this.menuLightGroup.add(menuKeyLight);
     this.menuLightGroup.add(menuKeyLight.target);
 
-    const menuTopRim = new THREE.DirectionalLight(0xffffff, 4.5);
+    const menuTopRim = new THREE.DirectionalLight(0xffffff, 2.2);
     menuTopRim.position.set(0, 4.5, -0.5);
     menuTopRim.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuTopRim);
     this.menuLightGroup.add(menuTopRim.target);
 
-    const menuRightFill = new THREE.DirectionalLight(0xffffff, 3.5);
+    const menuRightFill = new THREE.DirectionalLight(0xffffff, 1.5);
     menuRightFill.position.set(4.0, 1.5, -0.5);
     menuRightFill.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuRightFill);
     this.menuLightGroup.add(menuRightFill.target);
 
-    const menuLeftFill = new THREE.DirectionalLight(0xffffff, 3.5);
+    const menuLeftFill = new THREE.DirectionalLight(0xffffff, 1.5);
     menuLeftFill.position.set(-4.0, 1.5, -0.5);
     menuLeftFill.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuLeftFill);
     this.menuLightGroup.add(menuLeftFill.target);
 
-    const menuBottomUp = new THREE.DirectionalLight(0xffffff, 3.0);
+    const menuBottomUp = new THREE.DirectionalLight(0xffffff, 1.2);
     menuBottomUp.position.set(0, -3.5, 0.0);
     menuBottomUp.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuBottomUp);
@@ -1016,7 +1027,7 @@ class ThreeEngine {
   async buildMenuGallery(onProgress?: (p: number) => void): Promise<void> {
     const RADIUS = 3.0; const Y_STEP = -0.7; const THETA_STEP = 0.6; const TOTAL_COUNT = this.CATALOG_DATA.length;
     const panelWidth = 1.2; const panelHeight = 1.2; const shape = this.createRoundedRectShape(panelWidth, panelHeight, 0.05);
-    const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.02, bevelSize: 0.02, bevelSegments: 5 });
+    const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.04, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 5 });
     geometry.center();
     const posAttribute = geometry.attributes.position; const uvAttribute = geometry.attributes.uv;
     for (let i = 0; i < posAttribute.count; i++) {
@@ -1058,7 +1069,7 @@ class ThreeEngine {
       };
 
       const paintCardImage = (img: HTMLImageElement) => {
-        const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.025)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
+        const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.08)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
@@ -1133,10 +1144,10 @@ class ThreeEngine {
       const glassParams = {
         color: 0xffffff,
         metalness: 0.0,
-        roughness: 0.0,
-        transmission: 0.85,
-        thickness: 0.05,
-        ior: 1.5,
+        roughness: 0.12,
+        transmission: 0.72,
+        thickness: 0.08,
+        ior: 1.52,
         dispersion: 5.0,
         envMapIntensity: 0.0,
         transparent: true,
@@ -1144,7 +1155,11 @@ class ThreeEngine {
       };
       const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
       const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
+      glassSideMat.shadowSide = THREE.BackSide;
+      glassFaceMat.shadowSide = THREE.BackSide;
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
 
       mesh.layers.enable(0);
       mesh.layers.enable(1);

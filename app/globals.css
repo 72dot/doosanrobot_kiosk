@@ -74,7 +74,8 @@ canvas {
     position: relative;
     text-align: right;
     transition: opacity 0.2s;
-    mask-image: linear-gradient(to bottom, transparent 0%, black 10%, black 90%, transparent 100%);
+    -webkit-mask-image: linear-gradient(rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 10%, rgb(0, 0, 0) 90%, rgba(0, 0, 0, 0) 100%);
+    mask-image: linear-gradient(rgba(0, 0, 0, 0) 0%, rgb(0, 0, 0) 10%, rgb(0, 0, 0) 90%, rgba(0, 0, 0, 0) 100%);
 }
 
 .ticker-strip {
@@ -96,8 +97,14 @@ canvas {
     padding-top: 0.12em;
 }
 
+/* SVG 원형 바 전용 글로우 */
 .glow-triple {
     filter: drop-shadow(0 0 5px var(--color5)) drop-shadow(0 0 5px var(--color5)) drop-shadow(0 0 5px var(--color5)) !important;
+}
+
+/* 카운터 텍스트 전용 글로우 */
+.glow-triple-text {
+    text-shadow: 0 0 15px var(--color5), 0 0 15px var(--color5), 0 0 15px var(--color5), 0 0 15px var(--color5), 0 0 15px var(--color5), 0 0 15px var(--color5);
 }
 
 .loader-circle {

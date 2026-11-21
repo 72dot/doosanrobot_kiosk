@@ -26,9 +26,10 @@ function LogItem({ log }: { log: any }) {
 
   return (
     <div className="text-[1.2rem] font-bold my-[5px] whitespace-nowrap">
-      <span ref={labelRef} className="inline-block">{log.label}</span>
+      {/* React 가상 DOM 텍스트 노드와 TextScramble innerHTML 충돌 방지 */}
+      <span ref={labelRef} className="inline-block" />
       &nbsp;
-      <span ref={statusRef} className="inline-block">{log.status}</span>
+      <span ref={statusRef} className="inline-block" />
     </div>
   );
 }
@@ -72,41 +73,53 @@ export function Preloader() {
         isLoadingVisible ? "flex opacity-100" : "flex opacity-0 pointer-events-none"
       )}
     >
-      <div id="preloader-bg-counter" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center text-[8rem] font-bold text-[var(--color2)] glow-triple z-10 opacity-70 pointer-events-none h-[1em] leading-[1em]">
-        <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 ? 0 : 1 }}>
-          <ul className="ticker-strip" style={{ transform: `translateY(-${h}em)` }}><li></li><li>1</li></ul>
+      <div className="relative flex flex-col justify-center items-center scale-80">
+        {/* inset-0 flex 중앙 정렬 및 glow-triple-text 적용 */}
+        <div
+          id="preloader-bg-counter"
+          className="absolute inset-0 flex items-center justify-center text-[8rem] font-bold text-[var(--color2)] z-10 opacity-70 pointer-events-none leading-[1em] glow-triple-text"
+        >
+          <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 ? 0 : 1 }}>
+            <ul className="ticker-strip" style={{ transform: `translateY(-${h}em)` }}><li></li><li>1</li></ul>
+          </div>
+          <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 && t === 0 ? 0 : 1 }}>
+            <ul className="ticker-strip" style={{ transform: `translateY(-${t}em)` }}>
+              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <li key={n}>{n}</li>)}
+            </ul>
+          </div>
+          <div className="ticker-window transition-opacity duration-200">
+            <ul className="ticker-strip" style={{ transform: `translateY(-${o}em)` }}>
+              {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <li key={n}>{n}</li>)}
+            </ul>
+          </div>
+          <div className="text-[4rem] h-[1em] flex items-end ml-[0.1em] relative top-[10px]">%</div>
         </div>
-        <div className="ticker-window transition-opacity duration-200" style={{ opacity: h === 0 && t === 0 ? 0 : 1 }}>
-          <ul className="ticker-strip" style={{ transform: `translateY(-${t}em)` }}>
-            {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <li key={n}>{n}</li>)}
-          </ul>
-        </div>
-        <div className="ticker-window transition-opacity duration-200">
-          <ul className="ticker-strip" style={{ transform: `translateY(-${o}em)` }}>
-            {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => <li key={n}>{n}</li>)}
-          </ul>
-        </div>
-        <div className="text-[4rem] h-[1em] flex items-end ml-[0.1em] relative top-[10px]">%</div>
-      </div>
 
-      <div id="preloader-log" className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 text-center w-[300px] z-20 text-[var(--color4)]">
-        {loadingLog.map((log, i) => (
-          <LogItem key={i} log={log} />
-        ))}
-      </div>
+        {/* isolate + transform-gpu로 레이어 완전 분리 및 inset-0 flex 중앙 정렬 */}
+        <div
+          id="preloader-log"
+          className="absolute inset-0 flex flex-col items-center justify-center text-center z-20 text-[var(--color4)] isolate transform-gpu"
+        >
+          <div className="w-[300px]">
+            {loadingLog.map((log, i) => (
+              <LogItem key={i} log={log} />
+            ))}
+          </div>
+        </div>
 
-      <svg id="preloader-svg" viewBox="0 0 440 440" className={clsx("w-[440px] h-[440px] -rotate-90 transition-opacity duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]", isLoadingVisible ? "opacity-100" : "opacity-0")}>
-        <circle className="fill-none stroke-none" cx="220" cy="220" r="200" />
-        <circle 
-          ref={ringRef} 
-          className="loader-circle glow-triple transition-[stroke-dashoffset] duration-300 ease-[cubic-bezier(0.87,0,0.13,1)]" 
-          cx="220" 
-          cy="220" 
-          r="200" 
-          strokeDasharray="1256.637"
-          strokeDashoffset="1256.637"
-        />
-      </svg>
+        <svg id="preloader-svg" viewBox="0 0 440 440" className={clsx("w-[440px] h-[440px] -rotate-90 transition-opacity duration-250 ease-[cubic-bezier(0.87,0,0.13,1)]", isLoadingVisible ? "opacity-100" : "opacity-0")}>
+          <circle className="fill-none stroke-none" cx="220" cy="220" r="200" />
+          <circle 
+            ref={ringRef} 
+            className="loader-circle glow-triple transition-[stroke-dashoffset] duration-300 ease-[cubic-bezier(0.87,0,0.13,1)]" 
+            cx="220" 
+            cy="220" 
+            r="200" 
+            strokeDasharray="1256.637"
+            strokeDashoffset="1256.637"
+          />
+        </svg>
+      </div>
     </div>
   );
 }

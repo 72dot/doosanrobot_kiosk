@@ -957,8 +957,20 @@ class ThreeEngine {
     this.bokehPass.enabled = dofConf.enabled !== false;
 
     this.smaaPass = new SMAAPass();
+    if ((this.smaaPass as any)._materialEdges) {
+      (this.smaaPass as any)._materialEdges.defines['SMAA_THRESHOLD'] = '0.04';
+      (this.smaaPass as any)._materialEdges.needsUpdate = true;
+    }
 
-    this.menuComposer = new EffectComposer(this.renderer);
+    const pr = this.renderer.getPixelRatio();
+    const prW = Math.floor(window.innerWidth * pr);
+    const prH = Math.floor(window.innerHeight * pr);
+    const menuRenderTarget = new THREE.WebGLRenderTarget(prW, prH, {
+      type: THREE.HalfFloatType,
+      samples: 4
+    });
+
+    this.menuComposer = new EffectComposer(this.renderer, menuRenderTarget);
     this.menuComposer.addPass(renderScene);
     this.menuComposer.addPass(this.gtaoPass);
     this.menuComposer.addPass(this.bokehPass);
@@ -1039,9 +1051,7 @@ class ThreeEngine {
     this.handRenderer?.setSize(window.innerWidth, window.innerHeight);
     this.menuComposer?.setSize(window.innerWidth, window.innerHeight);
     this.viewerComposer?.setSize(window.innerWidth, window.innerHeight);
-    this.gtaoPass?.setSize(window.innerWidth, window.innerHeight);
     this.bokehPass?.setSize(window.innerWidth, window.innerHeight);
-    this.smaaPass?.setSize(window.innerWidth, window.innerHeight);
   }
 
   updateOutlineConfig(config?: any) {
@@ -1232,20 +1242,49 @@ class ThreeEngine {
       });
       imagePromises.push(imgPromise);
 
-      const glassParams = {
+      const glassConf = (VIEWER_CONFIG.visuals as any).menu_glass || {};
+      const faceConf = glassConf.face || {};
+      const sideConf = glassConf.side || {};
+
+      const glassFaceMat = new THREE.MeshPhysicalMaterial({
         color: 0xffffff,
-        metalness: 0.0,
-        roughness: 0.12,
-        transmission: 0.8,
-        thickness: 0.08,
-        ior: 2.5,
-        dispersion: 5.0,
-        envMapIntensity: 0.0,
+        map: texture,
+        metalness: faceConf.metalness ?? 0.0,
+        roughness: faceConf.roughness ?? 0.04,
+        transmission: faceConf.transmission ?? 0.86,
+        thickness: faceConf.thickness ?? 0.15,
+        ior: faceConf.ior ?? 1.52,
+        dispersion: faceConf.dispersion ?? 0.08,
+        clearcoat: faceConf.clearcoat ?? 1.0,
+        clearcoatRoughness: faceConf.clearcoatRoughness ?? 0.02,
+        specularIntensity: faceConf.specularIntensity ?? 1.0,
+        specularColor: new THREE.Color(faceConf.specularColor || '#ffffff'),
+        attenuationColor: new THREE.Color(faceConf.attenuationColor || '#edf7f6'),
+        attenuationDistance: faceConf.attenuationDistance ?? 0.8,
+        envMapIntensity: faceConf.envMapIntensity ?? 1.2,
         transparent: true,
         side: THREE.DoubleSide
-      };
-      const glassSideMat = new THREE.MeshPhysicalMaterial(glassParams);
-      const glassFaceMat = new THREE.MeshPhysicalMaterial({ ...glassParams, map: texture });
+      });
+
+      const glassSideMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        metalness: sideConf.metalness ?? 0.0,
+        roughness: sideConf.roughness ?? 0.08,
+        transmission: sideConf.transmission ?? 0.92,
+        thickness: sideConf.thickness ?? 0.28,
+        ior: sideConf.ior ?? 1.54,
+        dispersion: sideConf.dispersion ?? 0.14,
+        clearcoat: sideConf.clearcoat ?? 1.0,
+        clearcoatRoughness: sideConf.clearcoatRoughness ?? 0.04,
+        specularIntensity: sideConf.specularIntensity ?? 1.4,
+        specularColor: new THREE.Color(sideConf.specularColor || '#ffffff'),
+        attenuationColor: new THREE.Color(sideConf.attenuationColor || '#d4f0ec'),
+        attenuationDistance: sideConf.attenuationDistance ?? 0.35,
+        envMapIntensity: sideConf.envMapIntensity ?? 1.5,
+        transparent: true,
+        side: THREE.DoubleSide
+      });
+
       glassSideMat.shadowSide = THREE.BackSide;
       glassFaceMat.shadowSide = THREE.BackSide;
       const mesh = new THREE.Mesh(geometry, [glassFaceMat, glassSideMat]);

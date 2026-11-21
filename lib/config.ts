@@ -83,6 +83,27 @@ export interface StatusHudConfig {
   allowHotkeyToggle: boolean;
 }
 
+export interface GlassMaterialProps {
+  roughness: number;
+  metalness: number;
+  transmission: number;
+  thickness: number;
+  ior: number;
+  dispersion: number;
+  clearcoat: number;
+  clearcoatRoughness: number;
+  specularIntensity: number;
+  specularColor: string;
+  attenuationColor: string;
+  attenuationDistance: number;
+  envMapIntensity: number;
+}
+
+export interface MenuGlassConfig {
+  face: GlassMaterialProps;
+  side: GlassMaterialProps;
+}
+
 export interface JointTelemetry {
   id: string;
   label: string;
@@ -140,6 +161,39 @@ export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
   allowHotkeyToggle: false
 };
 
+export const DEFAULT_MENU_GLASS_CONFIG: MenuGlassConfig = {
+  face: {
+    roughness: 0.04,
+    metalness: 0.0,
+    transmission: 0.86,
+    thickness: 0.15,
+    ior: 1.52,
+    dispersion: 0.08,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    specularIntensity: 1.0,
+    specularColor: '#ffffff',
+    attenuationColor: '#edf7f6',
+    attenuationDistance: 0.8,
+    envMapIntensity: 1.2
+  },
+  side: {
+    roughness: 0.08,
+    metalness: 0.0,
+    transmission: 0.92,
+    thickness: 0.28,
+    ior: 1.54,
+    dispersion: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.04,
+    specularIntensity: 1.4,
+    specularColor: '#ffffff',
+    attenuationColor: '#edf7f6',
+    attenuationDistance: 0.35,
+    envMapIntensity: 1.5
+  }
+};
+
 export const VIEWER_CONFIG = {
   modelPath: `${ASSETS_BASE_URL}models/`,
   modelFile: null as string | null,
@@ -159,6 +213,7 @@ export const VIEWER_CONFIG = {
       landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }
     },
     menu_glow: { color: "#00ad1d", intensity: 2.0 },
+    menu_glass: { ...DEFAULT_MENU_GLASS_CONFIG },
     holo_hand: {
       coreColor: "#37c400",
       rimColor: "#7bff47",

@@ -840,7 +840,7 @@ class ThreeEngine {
 
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
 
-    const bloomParams = { strength: 0.18, radius: 0.15, threshold: 1.15 };
+    const bloomParams = { strength: 0.15, radius: 0.15, threshold: 1.1 };
     this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
     if (this.bloomPass.blendMaterial) {
       this.bloomPass.blendMaterial.blending = THREE.CustomBlending;
@@ -1145,9 +1145,9 @@ class ThreeEngine {
         color: 0xffffff,
         metalness: 0.0,
         roughness: 0.12,
-        transmission: 0.72,
+        transmission: 0.8,
         thickness: 0.08,
-        ior: 1.52,
+        ior: 2.5,
         dispersion: 5.0,
         envMapIntensity: 0.0,
         transparent: true,

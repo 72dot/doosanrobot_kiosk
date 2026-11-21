@@ -8,11 +8,15 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { BokehShader } from 'three/addons/shaders/BokehShader.js';
 import {
   EffectComposer as PPComposer,
   RenderPass as PPRenderPass,
   EffectPass as PPEffectPass,
   OutlineEffect as PPOutlineEffect,
+  SMAAEffect as PPSMAAEffect,
   BlendFunction,
   KernelSize
 } from 'postprocessing';
@@ -579,6 +583,70 @@ class HighPerfDynamicHose {
   }
 }
 
+class EfficientBokehPass extends Pass {
+  gtaoPass: GTAOPass;
+  camera: THREE.PerspectiveCamera;
+  materialBokeh: THREE.ShaderMaterial;
+  uniforms: Record<string, { value: any }>;
+  private _fsQuad: FullScreenQuad;
+
+  constructor(gtaoPass: GTAOPass, camera: THREE.PerspectiveCamera, params: { focus?: number; aperture?: number; maxblur?: number } = {}) {
+    super();
+    this.gtaoPass = gtaoPass;
+    this.camera = camera;
+    const bokehUniforms = THREE.UniformsUtils.clone(BokehShader.uniforms);
+    bokehUniforms['focus'].value = params.focus ?? 2.0;
+    bokehUniforms['aperture'].value = params.aperture ?? 0.012;
+    bokehUniforms['maxblur'].value = params.maxblur ?? 0.008;
+    bokehUniforms['nearClip'].value = camera.near;
+    bokehUniforms['farClip'].value = camera.far;
+    bokehUniforms['aspect'].value = camera.aspect;
+
+    const customFragShader = BokehShader.fragmentShader.replace(
+      'float viewZ = getViewZ( getDepth( vUv ) );',
+      `float d = getDepth( vUv );
+\t\t\tfloat viewZ = ( d >= 0.999999 ) ? -50.0 : getViewZ( d );`
+    );
+
+    this.materialBokeh = new THREE.ShaderMaterial({
+      defines: Object.assign({}, BokehShader.defines, { DEPTH_PACKING: 0 }),
+      uniforms: bokehUniforms,
+      vertexShader: BokehShader.vertexShader,
+      fragmentShader: customFragShader
+    });
+    this.uniforms = bokehUniforms;
+    this._fsQuad = new FullScreenQuad(this.materialBokeh);
+  }
+
+  render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget) {
+    this.uniforms['tColor'].value = readBuffer.texture;
+    this.uniforms['tDepth'].value = this.gtaoPass.depthTexture;
+    this.uniforms['nearClip'].value = this.camera.near;
+    this.uniforms['farClip'].value = this.camera.far;
+    this.uniforms['aspect'].value = this.camera.aspect;
+
+    if (this.renderToScreen) {
+      renderer.setRenderTarget(null);
+      this._fsQuad.render(renderer);
+    } else {
+      renderer.setRenderTarget(writeBuffer);
+      renderer.clear();
+      this._fsQuad.render(renderer);
+    }
+  }
+
+  setSize(width: number, height: number) {
+    if (this.uniforms && this.uniforms['aspect']) {
+      this.uniforms['aspect'].value = width / height;
+    }
+  }
+
+  dispose() {
+    this.materialBokeh.dispose();
+    this._fsQuad.dispose();
+  }
+}
+
 class ThreeEngine {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000);
@@ -592,6 +660,8 @@ class ThreeEngine {
   bloomPass!: UnrealBloomPass;
   outlinePass!: OutlinePass;
   gtaoPass!: GTAOPass;
+  bokehPass!: EfficientBokehPass;
+  smaaPass!: SMAAPass;
   outputPass!: OutputPass;
 
   menuGroup = new THREE.Group();
@@ -662,6 +732,8 @@ class ThreeEngine {
   targetCamPos = new THREE.Vector3(0, 0, 0);
   targetFOV = 80;
   targetScrollIndex = 0;
+  currentMenuFocusDistance = 2.0;
+  private focusCardWorldPos = new THREE.Vector3();
 
   baseScale = 1.0;
   currentZoomPercent = 100;
@@ -729,45 +801,46 @@ class ThreeEngine {
     rimLight.castShadow = false;
     this.viewerLightGroup.add(rimLight);
 
-    const menuAmbient = new THREE.AmbientLight(0xffffff, 1.4);
+    const menuAmbient = new THREE.AmbientLight(0xffffff, 0.9);
     this.menuLightGroup.add(menuAmbient);
 
-    const menuKeyLight = new THREE.DirectionalLight(0xffffff, 8.5);
-    menuKeyLight.position.set(2.2, 4.2, 0.8);
-    menuKeyLight.target.position.set(-0.4, 0.0, -4.8);
+    // 나선형 갤러리 카드 궤적(X: 0 -> +3, Y: 0 -> -3)에 맞춰 앞 카드의 그림자가 뒤 카드 표면에 맺히도록 투영 각도 정밀 정렬
+    const menuKeyLight = new THREE.DirectionalLight(0xffffff, 9.5);
+    menuKeyLight.position.set(-3.5, 2.0, -0.6);
+    menuKeyLight.target.position.set(1.8, -0.8, -2.6);
     menuKeyLight.castShadow = true;
     menuKeyLight.shadow.mapSize.width = 2048;
     menuKeyLight.shadow.mapSize.height = 2048;
     menuKeyLight.shadow.bias = -0.0001;
     menuKeyLight.shadow.normalBias = 0.015;
-    menuKeyLight.shadow.camera.near = 1.0;
+    menuKeyLight.shadow.camera.near = 0.5;
     menuKeyLight.shadow.camera.far = 14.0;
-    menuKeyLight.shadow.camera.left = -4.0;
-    menuKeyLight.shadow.camera.right = 4.0;
-    menuKeyLight.shadow.camera.top = 3.5;
-    menuKeyLight.shadow.camera.bottom = -3.5;
+    menuKeyLight.shadow.camera.left = -4.5;
+    menuKeyLight.shadow.camera.right = 4.5;
+    menuKeyLight.shadow.camera.top = 4.0;
+    menuKeyLight.shadow.camera.bottom = -4.0;
     this.menuLightGroup.add(menuKeyLight);
     this.menuLightGroup.add(menuKeyLight.target);
 
-    const menuTopRim = new THREE.DirectionalLight(0xffffff, 2.2);
+    const menuTopRim = new THREE.DirectionalLight(0xffffff, 1.8);
     menuTopRim.position.set(0, 4.5, -0.5);
     menuTopRim.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuTopRim);
     this.menuLightGroup.add(menuTopRim.target);
 
-    const menuRightFill = new THREE.DirectionalLight(0xffffff, 1.5);
+    const menuRightFill = new THREE.DirectionalLight(0xffffff, 1.0);
     menuRightFill.position.set(4.0, 1.5, -0.5);
     menuRightFill.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuRightFill);
     this.menuLightGroup.add(menuRightFill.target);
 
-    const menuLeftFill = new THREE.DirectionalLight(0xffffff, 1.5);
+    const menuLeftFill = new THREE.DirectionalLight(0xffffff, 0.8);
     menuLeftFill.position.set(-4.0, 1.5, -0.5);
     menuLeftFill.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuLeftFill);
     this.menuLightGroup.add(menuLeftFill.target);
 
-    const menuBottomUp = new THREE.DirectionalLight(0xffffff, 1.2);
+    const menuBottomUp = new THREE.DirectionalLight(0xffffff, 0.8);
     menuBottomUp.position.set(0, -3.5, 0.0);
     menuBottomUp.target.position.set(0, 0, -2);
     this.menuLightGroup.add(menuBottomUp);
@@ -810,7 +883,7 @@ class ThreeEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setClearColor(0x000000, 0.0);
+    this.renderer.setClearColor(0xffffff, 1.0);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -825,7 +898,8 @@ class ThreeEngine {
     }
 
     const renderScene = new RenderPass(this.scene, this.camera);
-    renderScene.clearAlpha = 0.0;
+    renderScene.clearColor = new THREE.Color(0xffffff);
+    renderScene.clearAlpha = 1.0;
 
     this.gtaoPass = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
@@ -874,10 +948,22 @@ class ThreeEngine {
       );
     this.outputPass.material.needsUpdate = true;
 
+    const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
+    this.bokehPass = new EfficientBokehPass(this.gtaoPass, this.camera, {
+      focus: dofConf.focus ?? 2.0,
+      aperture: dofConf.aperture ?? 0.012,
+      maxblur: dofConf.maxblur ?? 0.008
+    });
+    this.bokehPass.enabled = dofConf.enabled !== false;
+
+    this.smaaPass = new SMAAPass();
+
     this.menuComposer = new EffectComposer(this.renderer);
     this.menuComposer.addPass(renderScene);
     this.menuComposer.addPass(this.gtaoPass);
+    this.menuComposer.addPass(this.bokehPass);
     this.menuComposer.addPass(this.bloomPass);
+    this.menuComposer.addPass(this.smaaPass);
     this.menuComposer.addPass(this.outputPass);
 
     this.viewerComposer = new PPComposer(this.renderer, {
@@ -898,7 +984,8 @@ class ThreeEngine {
       blur: true,
       xRay: true
     });
-    const viewerEffectPass = new PPEffectPass(this.camera, this.viewerOutlineEffect);
+    const viewerSmaaEffect = new PPSMAAEffect();
+    const viewerEffectPass = new PPEffectPass(this.camera, this.viewerOutlineEffect, viewerSmaaEffect);
     this.viewerComposer.addPass(viewerEffectPass);
     this.updateOutlineConfig();
 
@@ -930,6 +1017,8 @@ class ThreeEngine {
     this.renderer?.dispose();
     this.handRenderer?.dispose();
     this.gtaoPass?.dispose();
+    this.bokehPass?.dispose();
+    this.smaaPass?.dispose();
     this.outlinePass?.dispose();
     this.bloomPass?.dispose();
     this.outputPass?.dispose();
@@ -951,6 +1040,8 @@ class ThreeEngine {
     this.menuComposer?.setSize(window.innerWidth, window.innerHeight);
     this.viewerComposer?.setSize(window.innerWidth, window.innerHeight);
     this.gtaoPass?.setSize(window.innerWidth, window.innerHeight);
+    this.bokehPass?.setSize(window.innerWidth, window.innerHeight);
+    this.smaaPass?.setSize(window.innerWidth, window.innerHeight);
   }
 
   updateOutlineConfig(config?: any) {
@@ -1026,8 +1117,8 @@ class ThreeEngine {
 
   async buildMenuGallery(onProgress?: (p: number) => void): Promise<void> {
     const RADIUS = 3.0; const Y_STEP = -0.7; const THETA_STEP = 0.6; const TOTAL_COUNT = this.CATALOG_DATA.length;
-    const panelWidth = 1.2; const panelHeight = 1.2; const shape = this.createRoundedRectShape(panelWidth, panelHeight, 0.05);
-    const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.04, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.03, bevelSegments: 5 });
+    const panelWidth = 1.2; const panelHeight = 1.2; const shape = this.createRoundedRectShape(panelWidth, panelHeight, 0.08);
+    const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 5 });
     geometry.center();
     const posAttribute = geometry.attributes.position; const uvAttribute = geometry.attributes.uv;
     for (let i = 0; i < posAttribute.count; i++) {
@@ -1166,7 +1257,7 @@ class ThreeEngine {
 
       mesh.position.set(x, y, z); mesh.lookAt(0, y, 0); mesh.rotation.y += Math.PI;
       const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
-      mesh.userData = { isMenuItem: true, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos, finalRot: mesh.rotation.clone() };
+      mesh.userData = { isMenuItem: true, menuIndex: index, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos, finalRot: mesh.rotation.clone() };
       if (this.isFirstMenuLoad) { mesh.position.copy(offsetPos); glassFaceMat.opacity = 0; glassSideMat.opacity = 0; } else { mesh.position.copy(finalPos); }
       this.menuGroup.add(mesh);
     });
@@ -2122,6 +2213,19 @@ class ThreeEngine {
       const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
       this.menuGroup.rotation.y += (idealRotY - this.menuGroup.rotation.y) * 0.1; this.menuGroup.position.y += (idealPosY - this.menuGroup.position.y) * 0.1;
       if (this.isIntroAnimating) { this.camera.lookAt(this.introCameraLookAt); } else { this.camera.lookAt(0, this.camera.position.y, -5); }
+
+      if (this.bokehPass && this.bokehPass.enabled) {
+        const activeIdx = Math.round(this.targetScrollIndex);
+        const activeCard = this.menuGroup.children.find(
+          c => c.userData.isMenuItem && c.userData.menuIndex === activeIdx
+        );
+        if (activeCard) {
+          activeCard.getWorldPosition(this.focusCardWorldPos);
+          const targetDist = this.camera.position.distanceTo(this.focusCardWorldPos);
+          this.currentMenuFocusDistance += (targetDist - this.currentMenuFocusDistance) * 0.1;
+          this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
+        }
+      }
     } else { this.camera.lookAt(0, 0, 0); }
 
     if (this.mixer) this.mixer.update(delta);

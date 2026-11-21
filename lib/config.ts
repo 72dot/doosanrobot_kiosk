@@ -173,6 +173,12 @@ export const VIEWER_CONFIG = {
       tint_color: "#00ad1d",
       tint_alpha: 0.3
     },
+    menu_dof: {
+      enabled: true,
+      focus: 2.0,
+      aperture: 0.002,
+      maxblur: 0.002
+    },
     outline: {
       edgeStrength: 5.0,
       pulsePeriod: 2.0,

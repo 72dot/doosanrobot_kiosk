@@ -104,6 +104,12 @@ export interface MenuGlassConfig {
   side: GlassMaterialProps;
 }
 
+export interface GlitchConfig {
+  enabled: boolean;
+  duration: number;
+  mode: 'wild' | 'mild';
+}
+
 export interface JointTelemetry {
   id: string;
   label: string;
@@ -239,6 +245,11 @@ export const VIEWER_CONFIG = {
       pulsePeriod: 2.0,
       visibleEdgeColor: "#00a141",
       hiddenEdgeColor: "#006529"
+    },
+    glitch: {
+      enabled: true,
+      duration: 0.2,
+      mode: 'mild'
     }
   }
 };

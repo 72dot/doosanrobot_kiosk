@@ -17,6 +17,7 @@ import {
   EffectPass as PPEffectPass,
   OutlineEffect as PPOutlineEffect,
   SMAAEffect as PPSMAAEffect,
+  Effect,
   BlendFunction,
   KernelSize
 } from 'postprocessing';
@@ -40,6 +41,140 @@ import { handEngine } from './hand-engine';
 const toRad = (deg: number) => deg * (Math.PI / 180);
 const toDeg = (rad: number) => rad * (180 / Math.PI);
 const roundDeg = (deg: number) => Math.round(deg * 10) / 10;
+
+const digitalGlitchFragmentShader = /* glsl */ `
+uniform float uActive;
+uniform float uAmount;
+uniform float uAngle;
+uniform float uSeed;
+uniform float uSeedX;
+uniform float uSeedY;
+uniform float uDistortionX;
+uniform float uDistortionY;
+uniform float uColS;
+
+float rand(vec2 co) {
+  return fract(sin(dot(co.xy, vec2(12.9898, 78.233))) * 43758.5453);
+}
+
+void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
+  if (uActive < 0.5) {
+    outputColor = inputColor;
+    return;
+  }
+  vec2 p = uv;
+  float xs = floor(gl_FragCoord.x / 0.5);
+  float ys = floor(gl_FragCoord.y / 0.5);
+  float disp = rand(p * uSeed);
+
+  if (p.y < uDistortionX + uColS && p.y > uDistortionX - uColS * uSeed) {
+    if (uSeedX > 0.0) {
+      p.y = 1.0 - (p.y + uDistortionY);
+    } else {
+      p.y = uDistortionY;
+    }
+  }
+  if (p.x < uDistortionY + uColS && p.x > uDistortionY - uColS * uSeed) {
+    if (uSeedY > 0.0) {
+      p.x = uDistortionX;
+    } else {
+      p.x = 1.0 - (p.x + uDistortionX);
+    }
+  }
+  p.x += disp * uSeedX * (uSeed / 5.0);
+  p.y += disp * uSeedY * (uSeed / 5.0);
+
+  // RGB Shift (색수차 - Chromatic Aberration)
+  vec2 offset = uAmount * vec2(cos(uAngle), sin(uAngle));
+  vec4 cr = texture2D(inputBuffer, p + offset);
+  vec4 cga = texture2D(inputBuffer, p);
+  vec4 cb = texture2D(inputBuffer, p - offset);
+  vec4 finalCol = vec4(cr.r, cga.g, cb.b, cga.a);
+
+  // Mild noise
+  vec4 snow = 200.0 * uAmount * vec4(rand(vec2(xs * uSeed, ys * uSeed * 50.0)) * 0.2);
+  finalCol += snow;
+
+  outputColor = finalCol;
+}
+`;
+
+export class DigitalGlitchEffect extends Effect {
+  private activeUniform: THREE.Uniform<number>;
+  private amountUniform: THREE.Uniform<number>;
+  private angleUniform: THREE.Uniform<number>;
+  private seedUniform: THREE.Uniform<number>;
+  private seedXUniform: THREE.Uniform<number>;
+  private seedYUniform: THREE.Uniform<number>;
+  private distortionXUniform: THREE.Uniform<number>;
+  private distortionYUniform: THREE.Uniform<number>;
+  private colSUniform: THREE.Uniform<number>;
+
+  constructor() {
+    const activeUniform = new THREE.Uniform(0.0);
+    const amountUniform = new THREE.Uniform(0.008);
+    const angleUniform = new THREE.Uniform(0.0);
+    const seedUniform = new THREE.Uniform(0.02);
+    const seedXUniform = new THREE.Uniform(0.02);
+    const seedYUniform = new THREE.Uniform(0.02);
+    const distortionXUniform = new THREE.Uniform(0.5);
+    const distortionYUniform = new THREE.Uniform(0.6);
+    const colSUniform = new THREE.Uniform(0.05);
+
+    super('DigitalGlitchEffect', digitalGlitchFragmentShader, {
+      uniforms: new Map([
+        ['uActive', activeUniform],
+        ['uAmount', amountUniform],
+        ['uAngle', angleUniform],
+        ['uSeed', seedUniform],
+        ['uSeedX', seedXUniform],
+        ['uSeedY', seedYUniform],
+        ['uDistortionX', distortionXUniform],
+        ['uDistortionY', distortionYUniform],
+        ['uColS', colSUniform]
+      ])
+    });
+
+    this.activeUniform = activeUniform;
+    this.amountUniform = amountUniform;
+    this.angleUniform = angleUniform;
+    this.seedUniform = seedUniform;
+    this.seedXUniform = seedXUniform;
+    this.seedYUniform = seedYUniform;
+    this.distortionXUniform = distortionXUniform;
+    this.distortionYUniform = distortionYUniform;
+    this.colSUniform = colSUniform;
+  }
+
+  setActive(active: boolean) {
+    this.activeUniform.value = active ? 1.0 : 0.0;
+  }
+
+  get isActive(): boolean {
+    return this.activeUniform.value > 0.5;
+  }
+
+  updateParameters(mode: 'mild' | 'wild' = 'mild') {
+    if (!this.isActive) return;
+    if (mode === 'mild') {
+      this.amountUniform.value = Math.random() / 90.0;
+      this.angleUniform.value = THREE.MathUtils.randFloat(-Math.PI, Math.PI);
+      this.distortionXUniform.value = THREE.MathUtils.randFloat(0, 1);
+      this.distortionYUniform.value = THREE.MathUtils.randFloat(0, 1);
+      this.seedXUniform.value = THREE.MathUtils.randFloat(-0.3, 0.3);
+      this.seedYUniform.value = THREE.MathUtils.randFloat(-0.3, 0.3);
+      this.seedUniform.value = Math.random();
+    } else {
+      this.amountUniform.value = Math.random() / 30.0;
+      this.angleUniform.value = THREE.MathUtils.randFloat(-Math.PI, Math.PI);
+      this.distortionXUniform.value = THREE.MathUtils.randFloat(0, 1);
+      this.distortionYUniform.value = THREE.MathUtils.randFloat(0, 1);
+      this.seedXUniform.value = THREE.MathUtils.randFloat(-1.0, 1.0);
+      this.seedYUniform.value = THREE.MathUtils.randFloat(-1.0, 1.0);
+      this.seedUniform.value = Math.random();
+    }
+  }
+}
 
 export interface RenderStatsData {
   fps: number;
@@ -655,6 +790,9 @@ class ThreeEngine {
   menuComposer!: EffectComposer;
   viewerComposer!: PPComposer;
   viewerOutlineEffect!: PPOutlineEffect;
+  viewerGlitchEffect!: DigitalGlitchEffect;
+  glitchEndTime = 0;
+  wasLimitOrCollisionActive = false;
   get composer() { return this.menuComposer; }
   set composer(val: EffectComposer) { this.menuComposer = val; }
   bloomPass!: UnrealBloomPass;
@@ -996,8 +1134,15 @@ class ThreeEngine {
       blur: true,
       xRay: true
     });
+    this.viewerGlitchEffect = new DigitalGlitchEffect();
+
     const viewerSmaaEffect = new PPSMAAEffect();
-    const viewerEffectPass = new PPEffectPass(this.camera, this.viewerOutlineEffect, viewerSmaaEffect);
+    const viewerEffectPass = new PPEffectPass(
+      this.camera,
+      this.viewerOutlineEffect,
+      this.viewerGlitchEffect,
+      viewerSmaaEffect
+    );
     this.viewerComposer.addPass(viewerEffectPass);
     this.updateOutlineConfig();
 
@@ -1037,6 +1182,7 @@ class ThreeEngine {
     this.menuComposer?.dispose();
     this.viewerComposer?.dispose();
     this.viewerOutlineEffect?.dispose();
+    this.viewerGlitchEffect?.dispose();
     handEngine.dispose();
   }
 
@@ -1073,6 +1219,17 @@ class ThreeEngine {
       if (conf.visibleEdgeColor) this.outlinePass.visibleEdgeColor.set(conf.visibleEdgeColor);
       if (conf.hiddenEdgeColor) this.outlinePass.hiddenEdgeColor.set(conf.hiddenEdgeColor);
     }
+  }
+
+  triggerViewerGlitch(durationSec?: number) {
+    if (!this.viewerGlitchEffect) return;
+    const glitchConf = (VIEWER_CONFIG.visuals as any).glitch;
+    if (glitchConf && glitchConf.enabled === false) return;
+    const dur = durationSec ?? (glitchConf?.duration ?? 0.2);
+    const mode = glitchConf?.mode ?? 'mild';
+    this.viewerGlitchEffect.setActive(true);
+    this.viewerGlitchEffect.updateParameters(mode);
+    this.glitchEndTime = performance.now() + (dur * 1000);
   }
 
   async loadCatalogData(onProgress: (p: number) => void) {
@@ -2282,12 +2439,31 @@ class ThreeEngine {
     this.updateMenuGlowAnimations();
 
     if (state.appState === 'MENU') {
+      if (this.glitchEndTime > 0) {
+        this.glitchEndTime = 0;
+        if (this.viewerGlitchEffect) {
+          this.viewerGlitchEffect.setActive(false);
+        }
+      }
       if (this.menuComposer) {
         this.menuComposer.render();
       } else {
         this.renderer?.render(this.scene, this.camera);
       }
     } else {
+      if (this.glitchEndTime > 0) {
+        if (nowTime >= this.glitchEndTime) {
+          this.glitchEndTime = 0;
+          if (this.viewerGlitchEffect) {
+            this.viewerGlitchEffect.setActive(false);
+          }
+        } else {
+          if (this.viewerGlitchEffect) {
+            const mode = (VIEWER_CONFIG.visuals as any).glitch?.mode ?? 'mild';
+            this.viewerGlitchEffect.updateParameters(mode);
+          }
+        }
+      }
       if (this.viewerOutlineEffect && this.selectedMesh) {
         const baseStrength = Number(VIEWER_CONFIG.visuals.outline?.edgeStrength ?? 5.0);
         const zoomFactor = this.currentZoomPercent / 100;
@@ -3014,6 +3190,16 @@ class ThreeEngine {
     }
 
     this.lastCollisionPair = hitPair;
+    const isHitOrLimit = Boolean(hitPair || isLimitReached);
+    if (isHitOrLimit) {
+      if (!this.wasLimitOrCollisionActive) {
+        const glitchConf = (VIEWER_CONFIG.visuals as any).glitch;
+        this.triggerViewerGlitch(glitchConf?.duration ?? 0.2);
+      }
+      this.wasLimitOrCollisionActive = true;
+    } else {
+      this.wasLimitOrCollisionActive = false;
+    }
     if (this.jointRings[jointId] && !VIEWER_CONFIG.visuals.debug) {
       this.jointRings[jointId].visible = true;
       (this.jointRings[jointId].material as any).opacity = 0.85;
@@ -3031,6 +3217,9 @@ class ThreeEngine {
   }
 
   resetAllJoints() {
+    this.glitchEndTime = 0;
+    this.wasLimitOrCollisionActive = false;
+    if (this.viewerGlitchEffect) this.viewerGlitchEffect.setActive(false);
     const now = performance.now();
     this.lastCollisionPair = null;
     this.JOINT_CONFIG.forEach(jointDef => {

@@ -767,9 +767,13 @@ void main() {
 	float d = getDepth( vUv );
 	float viewZ = ( d >= 0.999999 ) ? -50.0 : getViewZ( d );
 	float factor = ( focus + viewZ );
-	vec2 dofblur = vec2( clamp( factor * aperture, -maxblur, maxblur ) );
 
-	if ( abs( dofblur.x ) < 0.0001 ) {
+	// 광학적 피사계 심도 허용 범위(Depth of Field deadzone): 초점면 전후 20cm는 무손실 핀포커스 100% 보장
+	float dofDeadzone = 0.20;
+	float blurFactor = max( 0.0, abs( factor ) - dofDeadzone ) * sign( factor );
+	vec2 dofblur = vec2( clamp( blurFactor * aperture, -maxblur, maxblur ) );
+
+	if ( abs( dofblur.x ) < 0.00001 ) {
 		gl_FragColor = texture2D( tColor, vUv );
 		return;
 	}
@@ -780,31 +784,25 @@ void main() {
 	vec2 dofblur6 = dofblur * 0.6;
 	vec2 dofblur3 = dofblur * 0.3;
 
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.40 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.38,  0.12 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.24, -0.32 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.24, -0.32 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.38,  0.12 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.28,  0.28 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.35, -0.19 ) * aspectcorrect ) * dofblur );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.11, -0.38 ) * aspectcorrect ) * dofblur );
+	// Outer Ring (반경 0.9, 5-tap 황금각 분포)
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.40 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.38,  0.12 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.24, -0.32 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.24, -0.32 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.38,  0.12 ) * aspectcorrect ) * dofblur9 );
 
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.15,  0.37 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.37,  0.15 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.37, -0.15 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.15, -0.37 ) * aspectcorrect ) * dofblur9 );
-
+	// Mid Ring (반경 0.6, 4-tap 대칭 분포)
 	col += texture2D( tColor, vUv.xy + ( vec2(  0.29,  0.29 ) * aspectcorrect ) * dofblur6 );
 	col += texture2D( tColor, vUv.xy + ( vec2( -0.29,  0.29 ) * aspectcorrect ) * dofblur6 );
 	col += texture2D( tColor, vUv.xy + ( vec2(  0.29, -0.29 ) * aspectcorrect ) * dofblur6 );
 	col += texture2D( tColor, vUv.xy + ( vec2( -0.29, -0.29 ) * aspectcorrect ) * dofblur6 );
 
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.30 ) * aspectcorrect ) * dofblur3 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.30,  0.00 ) * aspectcorrect ) * dofblur3 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.00, -0.30 ) * aspectcorrect ) * dofblur3 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.30,  0.00 ) * aspectcorrect ) * dofblur3 );
+	// Inner Ring (반경 0.3, 3-tap 삼각 분포)
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.35 ) * aspectcorrect ) * dofblur3 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.30, -0.18 ) * aspectcorrect ) * dofblur3 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.30, -0.18 ) * aspectcorrect ) * dofblur3 );
 
-	gl_FragColor = col / 21.0;
+	gl_FragColor = col / 13.0;
 	gl_FragColor.a = 1.0;
 }
 `;
@@ -922,6 +920,7 @@ class ThreeEngine {
   private _tempSelectionColor = new THREE.Color();
   private _tempGlowColor = new THREE.Color();
   private _tempBaseWhiteColor = new THREE.Color(0xffffff);
+  private _tempTargetModelPos = new THREE.Vector3();
 
   menuHoverFades = new Map<string, any>();
   MENU_FADE_DURATION = 500;
@@ -1116,7 +1115,10 @@ class ThreeEngine {
       distanceExponent: 1.2,
       thickness: 0.25,
       scale: 1.0,
-      samples: 16
+      samples: 12
+    });
+    this.gtaoPass.updatePdMaterial({
+      samples: 8
     });
 
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
@@ -1386,7 +1388,13 @@ class ThreeEngine {
     this.CATALOG_DATA.forEach((item, index) => {
       const theta = index * THETA_STEP; const x = RADIUS * Math.sin(theta); const z = RADIUS * Math.cos(theta); const y = index * Y_STEP;
       const canvas = document.createElement('canvas'); canvas.width = 512; canvas.height = 512; const ctx = canvas.getContext('2d')!;
-      const texture = new THREE.CanvasTexture(canvas); texture.minFilter = THREE.LinearFilter; texture.magFilter = THREE.LinearFilter; texture.colorSpace = THREE.SRGBColorSpace;
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.minFilter = THREE.LinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.colorSpace = THREE.SRGBColorSpace;
+      if (this.renderer) {
+        texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
+      }
       const baseCanvas = document.createElement('canvas'); baseCanvas.width = 512; baseCanvas.height = 512; const baseCtx = baseCanvas.getContext('2d')!;
 
       const drawContent = (textData: any) => {
@@ -1526,7 +1534,13 @@ class ThreeEngine {
       mesh.position.set(x, y, z); mesh.lookAt(0, y, 0); mesh.rotation.y += Math.PI;
       const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
       mesh.userData = { isMenuItem: true, menuIndex: index, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos, finalRot: mesh.rotation.clone() };
-      if (this.isFirstMenuLoad) { mesh.position.copy(offsetPos); glassFaceMat.opacity = 0; glassSideMat.opacity = 0; } else { mesh.position.copy(finalPos); }
+      if (this.isFirstMenuLoad) {
+        mesh.position.copy(offsetPos);
+        glassFaceMat.opacity = 0;
+        glassSideMat.opacity = 0;
+      } else {
+        mesh.position.copy(finalPos);
+      }
       this.menuGroup.add(mesh);
     });
     this.menuGroup.position.set(0, 0, -5.0); this.menuGroup.rotation.set(0, 0, 0);
@@ -2515,19 +2529,23 @@ class ThreeEngine {
       }
     } else { this.camera.lookAt(0, 0, 0); }
 
-    if (this.mixer) this.mixer.update(delta);
+    if (state.appState !== 'MENU') {
+      if (this.mixer) this.mixer.update(delta);
 
-    this.currentZoomPercent += (state.targetZoomPercent - this.currentZoomPercent) * 0.05;
-    if (this.modelGroup.children.length > 0) this.modelGroup.scale.setScalar(this.currentZoomPercent / 100);
-    this.modelGroup.position.lerp(new THREE.Vector3(state.targetPositionX, state.targetPositionY, 0), 0.05);
-    this.modelGroup.rotation.x += (state.targetRotationX - this.modelGroup.rotation.x) * 0.05;
-    this.modelGroup.rotation.y += (state.targetRotationY - this.modelGroup.rotation.y) * 0.05;
-    this.modelGroup.rotation.z += (state.targetRotationZ - this.modelGroup.rotation.z) * 0.05;
+      this.currentZoomPercent += (state.targetZoomPercent - this.currentZoomPercent) * 0.05;
+      if (this.modelGroup.children.length > 0) this.modelGroup.scale.setScalar(this.currentZoomPercent / 100);
+      this._tempTargetModelPos.set(state.targetPositionX, state.targetPositionY, 0);
+      this.modelGroup.position.lerp(this._tempTargetModelPos, 0.05);
+      this.modelGroup.rotation.x += (state.targetRotationX - this.modelGroup.rotation.x) * 0.05;
+      this.modelGroup.rotation.y += (state.targetRotationY - this.modelGroup.rotation.y) * 0.05;
+      this.modelGroup.rotation.z += (state.targetRotationZ - this.modelGroup.rotation.z) * 0.05;
 
-    this.updateJointAnimations();
-    this.updateDynamicHoses();
-    this.updateSelectionFades(delta);
-    this.updateMenuGlowAnimations();
+      this.updateJointAnimations();
+      this.updateDynamicHoses();
+      this.updateSelectionFades(delta);
+    } else {
+      this.updateMenuGlowAnimations();
+    }
 
     if (state.appState === 'MENU') {
       if (this.glitchEndTime > 0) {

@@ -410,17 +410,19 @@ export function Overlay() {
 
         {/* Bottom Action Area */}
         <footer className="mt-7 sm:mt-8 flex justify-center">
-          <button
-            id="close"
-            type="button"
-            aria-label="안내창 닫기"
-            onClick={() => setOverlayOpen(false)}
-            className="px-[17px] py-[11px] pl-[11px] text-[1rem] bg-[var(--color1)] border border-[var(--color5)] rounded-[30px] font-bold text-white shadow-[0_1px_8px_var(--color2)] flex items-center justify-center gap-[2px] cursor-pointer pointer-events-auto hover:bg-[var(--color2)] transition-colors focus:outline-none"
-          >
-            <span className="material-symbols-outlined">close</span>
-            <span className="relative top-[1px]">CLOSE</span>
-            <span className="material-symbols-outlined pl-[3px]">hand_gesture</span>
-          </button>
+          <div className="rotating-border-btn">
+            <button
+              id="close"
+              type="button"
+              aria-label="안내창 닫기"
+              onClick={() => setOverlayOpen(false)}
+              className="relative z-10 px-[17px] py-[11px] pl-[11px] text-[1rem] bg-[var(--color1)] rounded-[30px] font-bold text-white shadow-[0_1px_8px_var(--color2)] flex items-center justify-center gap-[2px] cursor-pointer pointer-events-auto hover:bg-[var(--color2)] transition-colors focus:outline-none"
+            >
+              <span className="material-symbols-outlined">close</span>
+              <span className="relative top-[1px]">CLOSE</span>
+              <span className="material-symbols-outlined pl-[3px]">hand_gesture</span>
+            </button>
+          </div>
         </footer>
       </div>
     </aside>

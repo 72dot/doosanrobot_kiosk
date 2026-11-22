@@ -2488,6 +2488,13 @@ class ThreeEngine {
           const targetDist = this.camera.position.distanceTo(this.focusCardWorldPos);
           this.currentMenuFocusDistance = targetDist;
           this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
+        } else if (this.isIntroAnimating || this.isFirstMenuLoad) {
+          // 인트로 애니메이션 및 최초 로딩 단계에서는 날아오는 카드/카메라 위치에 의해 초점 거리가 튀지 않도록
+          // 정면 첫 유리판 기준 거리(2.0)로 초점을 고정하여, 카메라가 정면에 도달하는 순간 즉각적으로 완벽한 초점이 맺히도록 함
+          const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
+          const defaultFocus = Number(dofConf.focus ?? 2.0);
+          this.currentMenuFocusDistance = defaultFocus;
+          this.bokehPass.uniforms['focus'].value = defaultFocus;
         } else {
           const activeIdx = Math.round(this.targetScrollIndex);
           const activeCard = this.menuGroup.children.find(
@@ -2496,7 +2503,12 @@ class ThreeEngine {
           if (activeCard) {
             activeCard.getWorldPosition(this.focusCardWorldPos);
             const targetDist = this.camera.position.distanceTo(this.focusCardWorldPos);
-            this.currentMenuFocusDistance += (targetDist - this.currentMenuFocusDistance) * 0.1;
+            const diff = targetDist - this.currentMenuFocusDistance;
+            if (Math.abs(diff) < 0.01) {
+              this.currentMenuFocusDistance = targetDist;
+            } else {
+              this.currentMenuFocusDistance += diff * 0.25;
+            }
             this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
           }
         }
@@ -2753,6 +2765,13 @@ class ThreeEngine {
 
   playMenuIntroAnimation() {
     this.isIntroAnimating = true;
+    const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
+    const defaultFocus = Number(dofConf.focus ?? 2.0);
+    this.currentMenuFocusDistance = defaultFocus;
+    if (this.bokehPass && this.bokehPass.enabled) {
+      this.bokehPass.uniforms['focus'].value = defaultFocus;
+    }
+
     const startCamPos = new THREE.Vector3(0, 12, 2);
     const endCamPos = this.targetCamPos.clone();
     const startLookAt = new THREE.Vector3(0, -12, -5);
@@ -2779,6 +2798,10 @@ class ThreeEngine {
       onComplete: () => {
         this.camera.position.copy(endCamPos); this.camera.zoom = endZoom; this.camera.updateProjectionMatrix();
         this.isIntroAnimating = false; this.isFirstMenuLoad = false;
+        this.currentMenuFocusDistance = defaultFocus;
+        if (this.bokehPass && this.bokehPass.enabled) {
+          this.bokehPass.uniforms['focus'].value = defaultFocus;
+        }
       }
     });
 
@@ -3117,6 +3140,9 @@ class ThreeEngine {
     if (this.bokehPass && this.bokehPass.enabled) {
       this.bokehPass.uniforms['aperture'].value = Number(dofConf.aperture ?? 0.003);
       this.bokehPass.uniforms['maxblur'].value = Number(dofConf.maxblur ?? 0.003);
+      const defaultFocus = Number(dofConf.focus ?? 2.0);
+      this.bokehPass.uniforms['focus'].value = defaultFocus;
+      this.currentMenuFocusDistance = defaultFocus;
     }
     if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.menuGroup) {
       this.restoreTransitionCard();

@@ -737,11 +737,77 @@ class EfficientBokehPass extends Pass {
     bokehUniforms['farClip'].value = camera.far;
     bokehUniforms['aspect'].value = camera.aspect;
 
-    const customFragShader = BokehShader.fragmentShader.replace(
-      'float viewZ = getViewZ( getDepth( vUv ) );',
-      `float d = getDepth( vUv );
-\t\t\tfloat viewZ = ( d >= 0.999999 ) ? -50.0 : getViewZ( d );`
-    );
+    const customFragShader = /* glsl */ `
+#include <common>
+
+varying vec2 vUv;
+
+uniform sampler2D tColor;
+uniform sampler2D tDepth;
+
+uniform float maxblur;
+uniform float aperture;
+uniform float nearClip;
+uniform float farClip;
+uniform float focus;
+uniform float aspect;
+
+#include <packing>
+
+float getDepth( const in vec2 screenPosition ) {
+	return texture2D( tDepth, screenPosition ).x;
+}
+
+float getViewZ( const in float depth ) {
+	return perspectiveDepthToViewZ( depth, nearClip, farClip );
+}
+
+void main() {
+	vec2 aspectcorrect = vec2( 1.0, aspect );
+	float d = getDepth( vUv );
+	float viewZ = ( d >= 0.999999 ) ? -50.0 : getViewZ( d );
+	float factor = ( focus + viewZ );
+	vec2 dofblur = vec2( clamp( factor * aperture, -maxblur, maxblur ) );
+
+	if ( abs( dofblur.x ) < 0.0001 ) {
+		gl_FragColor = texture2D( tColor, vUv );
+		return;
+	}
+
+	vec4 col = texture2D( tColor, vUv.xy );
+
+	vec2 dofblur9 = dofblur * 0.9;
+	vec2 dofblur6 = dofblur * 0.6;
+	vec2 dofblur3 = dofblur * 0.3;
+
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.40 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.38,  0.12 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.24, -0.32 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.24, -0.32 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.38,  0.12 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.28,  0.28 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.35, -0.19 ) * aspectcorrect ) * dofblur );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.11, -0.38 ) * aspectcorrect ) * dofblur );
+
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.15,  0.37 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.37,  0.15 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.37, -0.15 ) * aspectcorrect ) * dofblur9 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.15, -0.37 ) * aspectcorrect ) * dofblur9 );
+
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.29,  0.29 ) * aspectcorrect ) * dofblur6 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.29,  0.29 ) * aspectcorrect ) * dofblur6 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.29, -0.29 ) * aspectcorrect ) * dofblur6 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.29, -0.29 ) * aspectcorrect ) * dofblur6 );
+
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.30 ) * aspectcorrect ) * dofblur3 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.30,  0.00 ) * aspectcorrect ) * dofblur3 );
+	col += texture2D( tColor, vUv.xy + ( vec2(  0.00, -0.30 ) * aspectcorrect ) * dofblur3 );
+	col += texture2D( tColor, vUv.xy + ( vec2( -0.30,  0.00 ) * aspectcorrect ) * dofblur3 );
+
+	gl_FragColor = col / 21.0;
+	gl_FragColor.a = 1.0;
+}
+`;
 
     this.materialBokeh = new THREE.ShaderMaterial({
       defines: Object.assign({}, BokehShader.defines, { DEPTH_PACKING: 0 }),
@@ -853,6 +919,9 @@ class ThreeEngine {
   selectionAlpha = 1.0;
   selectionFades = new Map<string, any>();
   SELECTION_FADE_DURATION = 0.5;
+  private _tempSelectionColor = new THREE.Color();
+  private _tempGlowColor = new THREE.Color();
+  private _tempBaseWhiteColor = new THREE.Color(0xffffff);
 
   menuHoverFades = new Map<string, any>();
   MENU_FADE_DURATION = 500;
@@ -947,8 +1016,8 @@ class ThreeEngine {
     menuKeyLight.position.set(-3.5, 2.0, -0.6);
     menuKeyLight.target.position.set(1.8, -0.8, -2.6);
     menuKeyLight.castShadow = true;
-    menuKeyLight.shadow.mapSize.width = 2048;
-    menuKeyLight.shadow.mapSize.height = 2048;
+    menuKeyLight.shadow.mapSize.width = 1024;
+    menuKeyLight.shadow.mapSize.height = 1024;
     menuKeyLight.shadow.bias = -0.0001;
     menuKeyLight.shadow.normalBias = 0.015;
     menuKeyLight.shadow.camera.near = 0.5;
@@ -1043,11 +1112,11 @@ class ThreeEngine {
     this.gtaoPass.output = GTAOPass.OUTPUT.Default;
     this.gtaoPass.blendIntensity = 0.3;
     this.gtaoPass.updateGtaoMaterial({
-      radius: 0.12,
-      distanceExponent: 1.5,
+      radius: 0.15,
+      distanceExponent: 1.2,
       thickness: 0.25,
       scale: 1.0,
-      samples: 32
+      samples: 16
     });
 
     this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
@@ -1100,15 +1169,16 @@ class ThreeEngine {
       (this.smaaPass as any)._materialEdges.needsUpdate = true;
     }
 
-    const pr = this.renderer.getPixelRatio();
+    const pr = Math.min(this.renderer.getPixelRatio(), 1.5);
     const prW = Math.floor(window.innerWidth * pr);
     const prH = Math.floor(window.innerHeight * pr);
     const menuRenderTarget = new THREE.WebGLRenderTarget(prW, prH, {
       type: THREE.HalfFloatType,
-      samples: 4
+      samples: 0
     });
 
     this.menuComposer = new EffectComposer(this.renderer, menuRenderTarget);
+    this.menuComposer.setPixelRatio(pr);
     this.menuComposer.addPass(renderScene);
     this.menuComposer.addPass(this.gtaoPass);
     this.menuComposer.addPass(this.bokehPass);
@@ -1195,6 +1265,8 @@ class ThreeEngine {
 
     this.renderer?.setSize(window.innerWidth, window.innerHeight);
     this.handRenderer?.setSize(window.innerWidth, window.innerHeight);
+    const menuPr = Math.min(window.devicePixelRatio, 1.5);
+    this.menuComposer?.setPixelRatio(menuPr);
     this.menuComposer?.setSize(window.innerWidth, window.innerHeight);
     this.viewerComposer?.setSize(window.innerWidth, window.innerHeight);
     this.bokehPass?.setSize(window.innerWidth, window.innerHeight);
@@ -1320,8 +1392,8 @@ class ThreeEngine {
       const drawContent = (textData: any) => {
         const dataArray = Array.isArray(textData) ? textData : textData.split('').map((c: string) => ({ char: c, isScrambled: false }));
         ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
-        ctx.font = 'bold 36px HYUNDAI, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-        let currentX = 30; const baseY = 512 - 30;
+        ctx.font = 'bold 36px HYUNDAI, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        let currentX = 30; const baseY = 30;
         dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = '#00ff24'; ctx.globalAlpha = 0.8; } else { ctx.fillStyle = '#00a141'; ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
@@ -1331,8 +1403,8 @@ class ThreeEngine {
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-        baseCtx.textBaseline = 'top'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 30);
-        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 30);
+        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
         drawContent(item.name);
       };
 
@@ -2613,13 +2685,13 @@ class ThreeEngine {
       const { mesh, target, current } = data; let next = current;
       if (target > current) next = Math.min(target, current + speed * delta); else next = Math.max(target, current - speed * delta);
       data.current = next; mesh.userData.selectionWeight = next;
-      const baseColor = new THREE.Color(this.selectionColor);
+      this._tempSelectionColor.setHex(this.selectionColor);
       const intensity = this.selectionAlpha * next * 0.25;
-      baseColor.multiplyScalar(intensity);
+      this._tempSelectionColor.multiplyScalar(intensity);
       if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((mat: any) => { if (mat?.emissive) mat.emissive.copy(baseColor); });
+        mesh.material.forEach((mat: any) => { if (mat?.emissive) mat.emissive.copy(this._tempSelectionColor); });
       } else if (mesh.material?.emissive) {
-        mesh.material.emissive.copy(baseColor);
+        mesh.material.emissive.copy(this._tempSelectionColor);
       }
       if ((target === 0 && next === 0) || (target === 1 && next === 1)) this.selectionFades.delete(uuid);
     }
@@ -2632,9 +2704,12 @@ class ThreeEngine {
       const { mesh, start, target, startTime, color } = data; const elapsed = now - startTime; let progress = elapsed / this.MENU_FADE_DURATION; if (progress > 1.0) progress = 1.0;
       const currentIntensity = start + (target - start) * progress; const sideMat = mesh.material[1];
       if (sideMat) {
-        sideMat.emissiveIntensity = currentIntensity; const glowColor = new THREE.Color(color); sideMat.emissive.copy(glowColor);
+        sideMat.emissiveIntensity = currentIntensity;
+        this._tempGlowColor.set(color);
+        sideMat.emissive.copy(this._tempGlowColor);
         let tintRatio = currentIntensity / maxIntensity; if (tintRatio < 0) tintRatio = 0; if (tintRatio > 1) tintRatio = 1;
-        const baseColor = new THREE.Color(0xffffff); sideMat.color.copy(baseColor).lerp(glowColor, tintRatio * 0.5);
+        this._tempBaseWhiteColor.set(0xffffff);
+        sideMat.color.copy(this._tempBaseWhiteColor).lerp(this._tempGlowColor, tintRatio * 0.5);
       }
       if (progress >= 1.0) { keysToDelete.push(uuid); }
     }

@@ -110,6 +110,15 @@ export interface GlitchConfig {
   mode: 'wild' | 'mild';
 }
 
+export interface MenuDofConfig {
+  enabled: boolean;
+  focus: number;
+  aperture: number;
+  maxblur: number;
+  transition_aperture?: number;
+  transition_maxblur?: number;
+}
+
 export interface JointTelemetry {
   id: string;
   label: string;
@@ -237,8 +246,10 @@ export const VIEWER_CONFIG = {
     menu_dof: {
       enabled: true,
       focus: 2.0,
-      aperture: 0.002,
-      maxblur: 0.002
+      aperture: 0.003,
+      maxblur: 0.003,
+      transition_aperture: 0.025,
+      transition_maxblur: 0.015
     },
     outline: {
       edgeStrength: 5.0,

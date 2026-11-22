@@ -1089,8 +1089,8 @@ class ThreeEngine {
     const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
     this.bokehPass = new EfficientBokehPass(this.gtaoPass, this.camera, {
       focus: dofConf.focus ?? 2.0,
-      aperture: dofConf.aperture ?? 0.012,
-      maxblur: dofConf.maxblur ?? 0.008
+      aperture: dofConf.aperture ?? 0.003,
+      maxblur: dofConf.maxblur ?? 0.003
     });
     this.bokehPass.enabled = dofConf.enabled !== false;
 
@@ -2411,15 +2411,22 @@ class ThreeEngine {
       if (this.isIntroAnimating) { this.camera.lookAt(this.introCameraLookAt); } else { this.camera.lookAt(0, this.camera.position.y, -5); }
 
       if (this.bokehPass && this.bokehPass.enabled) {
-        const activeIdx = Math.round(this.targetScrollIndex);
-        const activeCard = this.menuGroup.children.find(
-          c => c.userData.isMenuItem && c.userData.menuIndex === activeIdx
-        );
-        if (activeCard) {
-          activeCard.getWorldPosition(this.focusCardWorldPos);
+        if (this.transitionData.isActive && this.transitionData.mesh) {
+          this.transitionData.mesh.getWorldPosition(this.focusCardWorldPos);
           const targetDist = this.camera.position.distanceTo(this.focusCardWorldPos);
-          this.currentMenuFocusDistance += (targetDist - this.currentMenuFocusDistance) * 0.1;
+          this.currentMenuFocusDistance = targetDist;
           this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
+        } else {
+          const activeIdx = Math.round(this.targetScrollIndex);
+          const activeCard = this.menuGroup.children.find(
+            c => c.userData.isMenuItem && c.userData.menuIndex === activeIdx
+          );
+          if (activeCard) {
+            activeCard.getWorldPosition(this.focusCardWorldPos);
+            const targetDist = this.camera.position.distanceTo(this.focusCardWorldPos);
+            this.currentMenuFocusDistance += (targetDist - this.currentMenuFocusDistance) * 0.1;
+            this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
+          }
         }
       }
     } else { this.camera.lookAt(0, 0, 0); }
@@ -2863,19 +2870,53 @@ class ThreeEngine {
 
   animateTransitionToViewer() {
     if (!this.transitionData.isActive || this.transitionData.mode !== 'toViewer') return;
-    const targetPos = new THREE.Vector3(0, 0, -2.5); const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI); const targetScale = new THREE.Vector3(4, 4, 4);
+    const targetPos = new THREE.Vector3(0, 0, -2.5);
+    const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    const targetScale = new THREE.Vector3(4, 4, 4);
+
+    const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
+    const baseAperture = Number(dofConf.aperture ?? 0.003);
+    const baseMaxblur = Number(dofConf.maxblur ?? 0.003);
+    const targetAperture = Number(dofConf.transition_aperture ?? 0.025);
+    const targetMaxblur = Number(dofConf.transition_maxblur ?? 0.015);
+
     let proxy = { p: 0 };
     gsap.to(proxy, {
       p: 1, duration: this.transitionData.duration / 1000, ease: "expo.inOut",
       onUpdate: () => {
         const eased = proxy.p;
-        this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetScale, eased);
-        const flashFactor = Math.pow(eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
-        this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; }); } });
-        this.menuGroup.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; }); } });
+        this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetPos, eased);
+        this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetQuat, eased);
+        this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetScale, eased);
+
+        // [방향 A: DOF 아웃포커스 연출] 카드가 전진할수록 조리개를 열어 배경과 타 메뉴판을 몽환적으로 블러 처리
+        if (this.bokehPass && this.bokehPass.enabled) {
+          const dofFactor = Math.sin(eased * Math.PI * 0.5);
+          this.bokehPass.uniforms['aperture'].value = baseAperture + (targetAperture - baseAperture) * dofFactor;
+          this.bokehPass.uniforms['maxblur'].value = baseMaxblur + (targetMaxblur - baseMaxblur) * dofFactor;
+        }
+
+        const flashFactor = Math.pow(eased, 4);
+        this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
+        this.transitionData.mesh.traverse((child: any) => {
+          if (child.isMesh) {
+            const materials = Array.isArray(child.material) ? child.material : [child.material];
+            materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; });
+          }
+        });
+        this.menuGroup.traverse((child: any) => {
+          if (child.isMesh) {
+            const materials = Array.isArray(child.material) ? child.material : [child.material];
+            materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; });
+          }
+        });
       },
       onComplete: () => {
         this.transitionData.isActive = false;
+        if (this.bokehPass && this.bokehPass.enabled) {
+          this.bokehPass.uniforms['aperture'].value = baseAperture;
+          this.bokehPass.uniforms['maxblur'].value = baseMaxblur;
+        }
         if (window.viewerController) {
           window.viewerController.switchToViewer(this.transitionData.meshId, this.transitionData.meshName);
         }
@@ -2886,25 +2927,70 @@ class ThreeEngine {
   animateTransitionToMenu() {
     if (!this.transitionData.isActive || this.transitionData.mode !== 'toMenu') return;
     const tempObj = new THREE.Object3D();
-    tempObj.position.copy(this.transitionData.targetLocalPos); tempObj.rotation.copy(this.transitionData.targetLocalRot); tempObj.scale.copy(this.transitionData.targetLocalScale);
-    this.menuGroup.add(tempObj); this.menuGroup.updateMatrixWorld(true);
-    const targetWorldPos = new THREE.Vector3(); tempObj.getWorldPosition(targetWorldPos);
-    const targetWorldQuat = new THREE.Quaternion(); tempObj.getWorldQuaternion(targetWorldQuat);
-    const targetWorldScale = new THREE.Vector3(); tempObj.getWorldScale(targetWorldScale);
+    tempObj.position.copy(this.transitionData.targetLocalPos);
+    tempObj.rotation.copy(this.transitionData.targetLocalRot);
+    tempObj.scale.copy(this.transitionData.targetLocalScale);
+    this.menuGroup.add(tempObj);
+    this.menuGroup.updateMatrixWorld(true);
+    const targetWorldPos = new THREE.Vector3();
+    tempObj.getWorldPosition(targetWorldPos);
+    const targetWorldQuat = new THREE.Quaternion();
+    tempObj.getWorldQuaternion(targetWorldQuat);
+    const targetWorldScale = new THREE.Vector3();
+    tempObj.getWorldScale(targetWorldScale);
     this.menuGroup.remove(tempObj);
+
+    const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
+    const baseAperture = Number(dofConf.aperture ?? 0.003);
+    const baseMaxblur = Number(dofConf.maxblur ?? 0.003);
+    const targetAperture = Number(dofConf.transition_aperture ?? 0.025);
+    const targetMaxblur = Number(dofConf.transition_maxblur ?? 0.015);
 
     let proxy = { p: 0 };
     gsap.to(proxy, {
       p: 1, duration: this.transitionData.duration / 1000, ease: "expo.inOut",
       onUpdate: () => {
         const eased = proxy.p;
-        this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetWorldPos, eased); this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased); this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
-        const flashFactor = Math.pow(1.0 - eased, 4); this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
-        this.transitionData.mesh.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
-        this.menuGroup.traverse((child: any) => { if (child.isMesh) { const materials = Array.isArray(child.material) ? child.material : [child.material]; materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; if (eased >= 1.0) { m.emissive.set(0x000000); } }); } });
+        this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetWorldPos, eased);
+        this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased);
+        this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
+
+        // 메뉴로 복귀할 때는 조리개를 서서히 기본값으로 닫아줌
+        if (this.bokehPass && this.bokehPass.enabled) {
+          const dofFactor = Math.sin((1.0 - eased) * Math.PI * 0.5);
+          this.bokehPass.uniforms['aperture'].value = baseAperture + (targetAperture - baseAperture) * dofFactor;
+          this.bokehPass.uniforms['maxblur'].value = baseMaxblur + (targetMaxblur - baseMaxblur) * dofFactor;
+        }
+
+        const flashFactor = Math.pow(1.0 - eased, 4);
+        this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
+        this.transitionData.mesh.traverse((child: any) => {
+          if (child.isMesh) {
+            const materials = Array.isArray(child.material) ? child.material : [child.material];
+            materials.forEach((m: any) => {
+              m.emissive.set(0xffffff);
+              m.emissiveIntensity = flashFactor * 20;
+              if (eased >= 1.0) { m.emissive.set(0x000000); }
+            });
+          }
+        });
+        this.menuGroup.traverse((child: any) => {
+          if (child.isMesh) {
+            const materials = Array.isArray(child.material) ? child.material : [child.material];
+            materials.forEach((m: any) => {
+              m.emissive.set(0xffffff);
+              m.emissiveIntensity = flashFactor * 20;
+              if (eased >= 1.0) { m.emissive.set(0x000000); }
+            });
+          }
+        });
       },
       onComplete: () => {
         this.transitionData.isActive = false;
+        if (this.bokehPass && this.bokehPass.enabled) {
+          this.bokehPass.uniforms['aperture'].value = baseAperture;
+          this.bokehPass.uniforms['maxblur'].value = baseMaxblur;
+        }
         if (this.transitionData.mesh) {
           this.menuGroup.attach(this.transitionData.mesh);
           this.transitionData.mesh.position.copy(this.transitionData.targetLocalPos);
@@ -2952,6 +3038,11 @@ class ThreeEngine {
 
   resetMenuCardVisuals() {
     this.bloomPass.strength = 0.2;
+    const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
+    if (this.bokehPass && this.bokehPass.enabled) {
+      this.bokehPass.uniforms['aperture'].value = Number(dofConf.aperture ?? 0.003);
+      this.bokehPass.uniforms['maxblur'].value = Number(dofConf.maxblur ?? 0.003);
+    }
     if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.menuGroup) {
       this.restoreTransitionCard();
     }

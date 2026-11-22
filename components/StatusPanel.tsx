@@ -201,11 +201,11 @@ export function StatusPanel() {
             <div><span className="label text-[var(--color4)] mr-[5px]">ACTION</span><span ref={modeRef}>Ready</span></div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">L <span className="material-symbols-outlined flip">hand_gesture</span></span>
-              <span ref={leftRef} style={{color:'#00a141', fontWeight:'bold', fontSize:'0.65rem'}}>None</span>
+              <span ref={leftRef} style={{color:'#00a141', fontSize:'0.65rem'}}>None</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">R <span className="material-symbols-outlined">hand_gesture</span></span>
-              <span ref={rightRef} style={{color:'#00a141', fontWeight:'bold', fontSize:'0.65rem'}}>None</span>
+              <span ref={rightRef} style={{color:'#00a141', fontSize:'0.65rem'}}>None</span>
             </div>
         </div>
       </div>
@@ -267,7 +267,7 @@ export function StatusPanel() {
                       <span className="text-[#008a17] font-bold">정상</span>
                     )}
                   </div>
-                  <div className="flex justify-between items-center mt-[2px] font-mono text-[0.68rem]">
+                  <div className="flex justify-between items-center mt-[2px] text-[0.68rem]">
                     <span>현재: <strong className="text-[0.78rem]">{t.targetDeg.toFixed(1)}°</strong></span>
                     <span className="text-[var(--color4)]">제한: {limitText}</span>
                   </div>
@@ -352,7 +352,7 @@ export function StatusPanel() {
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">FPS</span>
-              <span className={`font-bold ${renderStats.fps >= 50 ? 'text-[#00a141]' : renderStats.fps >= 30 ? 'text-amber-500' : 'text-red-500'}`}>
+              <span className={`${renderStats.fps >= 50 ? 'text-[#00a141]' : renderStats.fps >= 30 ? 'text-amber-500' : 'text-red-500'}`}>
                 {renderStats.fps}
               </span> FPS
             </div>
@@ -364,27 +364,27 @@ export function StatusPanel() {
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Triangles</span>
-              <span className="font-mono font-bold text-[#00a141]">{renderStats.triangles.toLocaleString()}</span>
+              <span className="text-[#00a141]">{renderStats.triangles.toLocaleString()}</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Vertices</span>
-              <span className="font-mono">{renderStats.vertices.toLocaleString()}</span>
+              <span>{renderStats.vertices.toLocaleString()}</span>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Objects</span>
-              <span className="font-mono">{renderStats.objects}</span>
+              <span>{renderStats.objects}</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Shaders</span>
-              <span className="font-mono">{renderStats.programs}</span>
+              <span>{renderStats.programs}</span>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-[5px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Draw Calls</span>
-              <span className="font-mono">{renderStats.calls}</span>
+              <span>{renderStats.calls}</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Resolution</span>

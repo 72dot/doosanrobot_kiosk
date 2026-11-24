@@ -119,6 +119,17 @@ export interface MenuDofConfig {
   transition_maxblur?: number;
 }
 
+export interface MenuOutlineConfig {
+  edgeStrength: number;
+  minClamp: number;
+  maxClamp: number;
+  refDist: number;
+  pulsePeriod: number;
+  visibleEdgeColor: string;
+  hiddenEdgeColor: string;
+  xRay?: boolean;
+}
+
 export interface JointTelemetry {
   id: string;
   label: string;
@@ -227,7 +238,6 @@ export const VIEWER_CONFIG = {
       connectors: { color: "#00ad1d", lineWidth: 4 },
       landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }
     },
-    menu_glow: { color: "#00ad1d", intensity: 2.0 },
     menu_glass: { ...DEFAULT_MENU_GLASS_CONFIG },
     holo_hand: {
       coreColor: "#37c400",
@@ -240,8 +250,8 @@ export const VIEWER_CONFIG = {
       perspective: false
     },
     selection: {
-      tint_color: "#00ad1d",
-      tint_alpha: 0.3
+      tint_color: "#00a141",
+      tint_alpha: 1.0
     },
     menu_dof: {
       enabled: true,
@@ -252,10 +262,20 @@ export const VIEWER_CONFIG = {
       transition_maxblur: 0.015
     },
     outline: {
-      edgeStrength: 5.0,
-      pulsePeriod: 2.0,
+      edgeStrength: 10.0,
+      pulsePeriod: 0.0,
       visibleEdgeColor: "#00a141",
       hiddenEdgeColor: "#006529"
+    },
+    menu_outline: {
+      edgeStrength: 25.0,
+      minClamp: 0.3,
+      maxClamp: 3.0,
+      refDist: 2.0,
+      pulsePeriod: 2.0,
+      visibleEdgeColor: "#7bff47",
+      hiddenEdgeColor: "#000000",
+      xRay: false
     },
     glitch: {
       enabled: true,

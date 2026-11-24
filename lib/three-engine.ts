@@ -2,15 +2,6 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { OBB } from 'three/addons/math/OBB.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { OutlinePass } from 'three/addons/postprocessing/OutlinePass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
-import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
-import { BokehShader } from 'three/addons/shaders/BokehShader.js';
 import {
   EffectComposer as PPComposer,
   RenderPass as PPRenderPass,
@@ -18,6 +9,7 @@ import {
   OutlineEffect as PPOutlineEffect,
   SMAAEffect as PPSMAAEffect,
   Effect,
+  EffectAttribute,
   BlendFunction,
   KernelSize
 } from 'postprocessing';
@@ -189,20 +181,6 @@ export interface RenderStatsData {
   lines: number;
   points: number;
   resolution: string;
-}
-
-function hexToSRGBVector(hex: string): THREE.Vector3 {
-  const cleanHex = hex.replace('#', '').trim();
-  if (cleanHex.length === 3) {
-    const r = parseInt(cleanHex[0] + cleanHex[0], 16) / 255;
-    const g = parseInt(cleanHex[1] + cleanHex[1], 16) / 255;
-    const b = parseInt(cleanHex[2] + cleanHex[2], 16) / 255;
-    return new THREE.Vector3(r, g, b);
-  }
-  const r = parseInt(cleanHex.substring(0, 2) || 'ff', 16) / 255;
-  const g = parseInt(cleanHex.substring(2, 4) || 'ff', 16) / 255;
-  const b = parseInt(cleanHex.substring(4, 6) || 'ff', 16) / 255;
-  return new THREE.Vector3(r, g, b);
 }
 
 // ============================================================================
@@ -718,132 +696,86 @@ class HighPerfDynamicHose {
   }
 }
 
-class EfficientBokehPass extends Pass {
-  gtaoPass: GTAOPass;
-  camera: THREE.PerspectiveCamera;
-  materialBokeh: THREE.ShaderMaterial;
-  uniforms: Record<string, { value: any }>;
-  private _fsQuad: FullScreenQuad;
+const menuBokehFragmentShader = /* glsl */ `
+uniform float uFocus;
+uniform float uAperture;
+uniform float uMaxblur;
 
-  constructor(gtaoPass: GTAOPass, camera: THREE.PerspectiveCamera, params: { focus?: number; aperture?: number; maxblur?: number } = {}) {
-    super();
-    this.gtaoPass = gtaoPass;
-    this.camera = camera;
-    const bokehUniforms = THREE.UniformsUtils.clone(BokehShader.uniforms);
-    bokehUniforms['focus'].value = params.focus ?? 2.0;
-    bokehUniforms['aperture'].value = params.aperture ?? 0.012;
-    bokehUniforms['maxblur'].value = params.maxblur ?? 0.008;
-    bokehUniforms['nearClip'].value = camera.near;
-    bokehUniforms['farClip'].value = camera.far;
-    bokehUniforms['aspect'].value = camera.aspect;
+void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+  float viewZ = (depth >= 0.999999) ? -50.0 : getViewZ(depth);
+  float factor = (uFocus + viewZ);
 
-    const customFragShader = /* glsl */ `
-#include <common>
+  // 광학적 피사계 심도 허용 범위(Depth of Field deadzone): 초점면 전후 20cm는 무손실 핀포커스 100% 보장
+  float dofDeadzone = 0.20;
+  float blurFactor = max(0.0, abs(factor) - dofDeadzone) * sign(factor);
+  vec2 dofblur = vec2(clamp(blurFactor * uAperture, -uMaxblur, uMaxblur));
 
-varying vec2 vUv;
+  if (abs(dofblur.x) < 0.00001) {
+    outputColor = inputColor;
+    return;
+  }
 
-uniform sampler2D tColor;
-uniform sampler2D tDepth;
+  vec2 aspectcorrect = vec2(1.0, aspect);
+  vec4 col = inputColor;
 
-uniform float maxblur;
-uniform float aperture;
-uniform float nearClip;
-uniform float farClip;
-uniform float focus;
-uniform float aspect;
+  vec2 dofblur9 = dofblur * 0.9;
+  vec2 dofblur6 = dofblur * 0.6;
+  vec2 dofblur3 = dofblur * 0.3;
 
-#include <packing>
+  // Outer Ring (반경 0.9, 5-tap 황금각 분포)
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.00,  0.40) * aspectcorrect) * dofblur9, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.38,  0.12) * aspectcorrect) * dofblur9, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.24, -0.32) * aspectcorrect) * dofblur9, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2(-0.24, -0.32) * aspectcorrect) * dofblur9, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2(-0.38,  0.12) * aspectcorrect) * dofblur9, 0.0, 1.0));
 
-float getDepth( const in vec2 screenPosition ) {
-	return texture2D( tDepth, screenPosition ).x;
-}
+  // Mid Ring (반경 0.6, 4-tap 대칭 분포)
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.29,  0.29) * aspectcorrect) * dofblur6, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2(-0.29,  0.29) * aspectcorrect) * dofblur6, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.29, -0.29) * aspectcorrect) * dofblur6, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2(-0.29, -0.29) * aspectcorrect) * dofblur6, 0.0, 1.0));
 
-float getViewZ( const in float depth ) {
-	return perspectiveDepthToViewZ( depth, nearClip, farClip );
-}
+  // Inner Ring (반경 0.3, 3-tap 삼각 분포)
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.00,  0.35) * aspectcorrect) * dofblur3, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2( 0.30, -0.18) * aspectcorrect) * dofblur3, 0.0, 1.0));
+  col += texture2D(inputBuffer, clamp(uv + (vec2(-0.30, -0.18) * aspectcorrect) * dofblur3, 0.0, 1.0));
 
-void main() {
-	vec2 aspectcorrect = vec2( 1.0, aspect );
-	float d = getDepth( vUv );
-	float viewZ = ( d >= 0.999999 ) ? -50.0 : getViewZ( d );
-	float factor = ( focus + viewZ );
-
-	// 광학적 피사계 심도 허용 범위(Depth of Field deadzone): 초점면 전후 20cm는 무손실 핀포커스 100% 보장
-	float dofDeadzone = 0.20;
-	float blurFactor = max( 0.0, abs( factor ) - dofDeadzone ) * sign( factor );
-	vec2 dofblur = vec2( clamp( blurFactor * aperture, -maxblur, maxblur ) );
-
-	if ( abs( dofblur.x ) < 0.00001 ) {
-		gl_FragColor = texture2D( tColor, vUv );
-		return;
-	}
-
-	vec4 col = texture2D( tColor, vUv.xy );
-
-	vec2 dofblur9 = dofblur * 0.9;
-	vec2 dofblur6 = dofblur * 0.6;
-	vec2 dofblur3 = dofblur * 0.3;
-
-	// Outer Ring (반경 0.9, 5-tap 황금각 분포)
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.40 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.38,  0.12 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.24, -0.32 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.24, -0.32 ) * aspectcorrect ) * dofblur9 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.38,  0.12 ) * aspectcorrect ) * dofblur9 );
-
-	// Mid Ring (반경 0.6, 4-tap 대칭 분포)
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.29,  0.29 ) * aspectcorrect ) * dofblur6 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.29,  0.29 ) * aspectcorrect ) * dofblur6 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.29, -0.29 ) * aspectcorrect ) * dofblur6 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.29, -0.29 ) * aspectcorrect ) * dofblur6 );
-
-	// Inner Ring (반경 0.3, 3-tap 삼각 분포)
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.00,  0.35 ) * aspectcorrect ) * dofblur3 );
-	col += texture2D( tColor, vUv.xy + ( vec2(  0.30, -0.18 ) * aspectcorrect ) * dofblur3 );
-	col += texture2D( tColor, vUv.xy + ( vec2( -0.30, -0.18 ) * aspectcorrect ) * dofblur3 );
-
-	gl_FragColor = col / 13.0;
-	gl_FragColor.a = 1.0;
+  outputColor = vec4((col / 13.0).rgb, inputColor.a);
 }
 `;
 
-    this.materialBokeh = new THREE.ShaderMaterial({
-      defines: Object.assign({}, BokehShader.defines, { DEPTH_PACKING: 0 }),
-      uniforms: bokehUniforms,
-      vertexShader: BokehShader.vertexShader,
-      fragmentShader: customFragShader
+class MenuBokehEffect extends Effect {
+  private focusUniform: THREE.Uniform<number>;
+  private apertureUniform: THREE.Uniform<number>;
+  private maxblurUniform: THREE.Uniform<number>;
+
+  constructor(params: { focus?: number; aperture?: number; maxblur?: number } = {}) {
+    const focusUniform = new THREE.Uniform(params.focus ?? 2.0);
+    const apertureUniform = new THREE.Uniform(params.aperture ?? 0.003);
+    const maxblurUniform = new THREE.Uniform(params.maxblur ?? 0.003);
+
+    super('MenuBokehEffect', menuBokehFragmentShader, {
+      attributes: EffectAttribute.CONVOLUTION | EffectAttribute.DEPTH,
+      uniforms: new Map<string, THREE.Uniform<any>>([
+        ['uFocus', focusUniform],
+        ['uAperture', apertureUniform],
+        ['uMaxblur', maxblurUniform]
+      ])
     });
-    this.uniforms = bokehUniforms;
-    this._fsQuad = new FullScreenQuad(this.materialBokeh);
+
+    this.focusUniform = focusUniform;
+    this.apertureUniform = apertureUniform;
+    this.maxblurUniform = maxblurUniform;
   }
 
-  render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget) {
-    this.uniforms['tColor'].value = readBuffer.texture;
-    this.uniforms['tDepth'].value = this.gtaoPass.depthTexture;
-    this.uniforms['nearClip'].value = this.camera.near;
-    this.uniforms['farClip'].value = this.camera.far;
-    this.uniforms['aspect'].value = this.camera.aspect;
+  set focus(val: number) { this.focusUniform.value = val; }
+  get focus(): number { return this.focusUniform.value; }
 
-    if (this.renderToScreen) {
-      renderer.setRenderTarget(null);
-      this._fsQuad.render(renderer);
-    } else {
-      renderer.setRenderTarget(writeBuffer);
-      renderer.clear();
-      this._fsQuad.render(renderer);
-    }
-  }
+  set aperture(val: number) { this.apertureUniform.value = val; }
+  get aperture(): number { return this.apertureUniform.value; }
 
-  setSize(width: number, height: number) {
-    if (this.uniforms && this.uniforms['aspect']) {
-      this.uniforms['aspect'].value = width / height;
-    }
-  }
-
-  dispose() {
-    this.materialBokeh.dispose();
-    this._fsQuad.dispose();
-  }
+  set maxblur(val: number) { this.maxblurUniform.value = val; }
+  get maxblur(): number { return this.maxblurUniform.value; }
 }
 
 class ThreeEngine {
@@ -851,20 +783,18 @@ class ThreeEngine {
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000);
   renderer!: THREE.WebGLRenderer;
   handRenderer: THREE.WebGLRenderer | null = null;
-  menuComposer!: EffectComposer;
+  menuComposer!: PPComposer;
+  menuOutlineEffect!: PPOutlineEffect;
+  menuBokehEffect!: MenuBokehEffect;
+  menuBokehPass!: PPEffectPass;
+
   viewerComposer!: PPComposer;
   viewerOutlineEffect!: PPOutlineEffect;
   viewerGlitchEffect!: DigitalGlitchEffect;
   glitchEndTime = 0;
   wasLimitOrCollisionActive = false;
   get composer() { return this.menuComposer; }
-  set composer(val: EffectComposer) { this.menuComposer = val; }
-  bloomPass!: UnrealBloomPass;
-  outlinePass!: OutlinePass;
-  gtaoPass!: GTAOPass;
-  bokehPass!: EfficientBokehPass;
-  smaaPass!: SMAAPass;
-  outputPass!: OutputPass;
+  set composer(val: PPComposer) { this.menuComposer = val; }
 
   menuGroup = new THREE.Group();
   modelGroup = new THREE.Group();
@@ -913,17 +843,14 @@ class ThreeEngine {
 
   selectableNodeNames: string[] = [];
   selectedMesh: THREE.Object3D | null = null;
-  selectionColor = 0x00e600;
-  selectionAlpha = 1.0;
+  selectionColor = new THREE.Color(VIEWER_CONFIG.visuals.selection?.tint_color || '#00a141').getHex();
+  selectionAlpha = Number(VIEWER_CONFIG.visuals.selection?.tint_alpha ?? 1.0);
   selectionFades = new Map<string, any>();
   SELECTION_FADE_DURATION = 0.5;
   private _tempSelectionColor = new THREE.Color();
-  private _tempGlowColor = new THREE.Color();
-  private _tempBaseWhiteColor = new THREE.Color(0xffffff);
   private _tempTargetModelPos = new THREE.Vector3();
+  private _tempHoverWorldPos = new THREE.Vector3();
 
-  menuHoverFades = new Map<string, any>();
-  MENU_FADE_DURATION = 500;
   currentHoverMesh: THREE.Object3D | null = null;
 
   raycaster = new THREE.Raycaster();
@@ -961,9 +888,8 @@ class ThreeEngine {
   updateBackgroundColorFromCSS() {
     if (typeof window === 'undefined') return;
     const rawHex = getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff';
-    const srgbVec = hexToSRGBVector(rawHex);
-    if (this.outputPass?.material?.uniforms?.uBgColor) {
-      this.outputPass.material.uniforms.uBgColor.value.copy(srgbVec);
+    if (this.renderer) {
+      this.renderer.setClearColor(rawHex, 1.0);
     }
   }
 
@@ -1077,6 +1003,10 @@ class ThreeEngine {
     this.camera.aspect = window.innerWidth / window.innerHeight;
     this.camera.updateProjectionMatrix();
 
+    const rawBgHex = typeof window !== 'undefined'
+      ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
+      : '#ffffff';
+
     this.renderer = new THREE.WebGLRenderer({
       powerPreference: 'high-performance',
       antialias: false,
@@ -1089,7 +1019,7 @@ class ThreeEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setClearColor(0xffffff, 1.0);
+    this.renderer.setClearColor(rawBgHex, 1.0);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     container.appendChild(this.renderer.domElement);
@@ -1103,91 +1033,64 @@ class ThreeEngine {
       handContainer.appendChild(this.handRenderer.domElement);
     }
 
-    const renderScene = new RenderPass(this.scene, this.camera);
-    renderScene.clearColor = new THREE.Color(0xffffff);
-    renderScene.clearAlpha = 1.0;
+    const viewerOutlineConf = VIEWER_CONFIG.visuals.outline;
+    const viewerOutlineOptions = {
+      blendFunction: BlendFunction.ALPHA,
+      edgeStrength: Number(viewerOutlineConf?.edgeStrength ?? 10.0),
+      pulseSpeed: Number(viewerOutlineConf?.pulsePeriod ?? 0) > 0 ? (1.0 / Number(viewerOutlineConf?.pulsePeriod)) : 0.0,
+      visibleEdgeColor: new THREE.Color(viewerOutlineConf?.visibleEdgeColor || '#00a141').getHex(),
+      hiddenEdgeColor: new THREE.Color(viewerOutlineConf?.hiddenEdgeColor || '#006529').getHex(),
+      kernelSize: KernelSize.VERY_LARGE,
+      blur: true,
+      xRay: true
+    };
 
-    this.gtaoPass = new GTAOPass(this.scene, this.camera, window.innerWidth, window.innerHeight);
-    this.gtaoPass.output = GTAOPass.OUTPUT.Default;
-    this.gtaoPass.blendIntensity = 0.3;
-    this.gtaoPass.updateGtaoMaterial({
-      radius: 0.15,
-      distanceExponent: 1.2,
-      thickness: 0.25,
-      scale: 1.0,
-      samples: 12
+    const menuOutlineConf = (VIEWER_CONFIG.visuals as any).menu_outline;
+    const menuOutlineOptions = {
+      blendFunction: BlendFunction.ALPHA,
+      edgeStrength: Number(menuOutlineConf?.edgeStrength ?? 25.0),
+      pulseSpeed: Number(menuOutlineConf?.pulsePeriod ?? 0) > 0 ? (1.0 / Number(menuOutlineConf?.pulsePeriod)) : 0.0,
+      visibleEdgeColor: new THREE.Color(menuOutlineConf?.visibleEdgeColor || '#7bff47').getHex(),
+      hiddenEdgeColor: new THREE.Color(menuOutlineConf?.hiddenEdgeColor || '#000000').getHex(),
+      kernelSize: KernelSize.VERY_LARGE,
+      blur: true,
+      xRay: Boolean(menuOutlineConf?.xRay ?? false)
+    };
+
+    // ====================================================
+    // [1] 메뉴 모드 전용 pmndrs/postprocessing 파이프라인 (Bloom 제거, Bokeh DOF + OutlineEffect + SMAA)
+    // ====================================================
+    this.menuComposer = new PPComposer(this.renderer, {
+      frameBufferType: THREE.HalfFloatType,
+      multisampling: 0
     });
-    this.gtaoPass.updatePdMaterial({
-      samples: 8
-    });
-
-    this.outlinePass = new OutlinePass(new THREE.Vector2(window.innerWidth, window.innerHeight), this.scene, this.camera);
-
-    const bloomParams = { strength: 0.15, radius: 0.15, threshold: 1.1 };
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), bloomParams.strength, bloomParams.radius, bloomParams.threshold);
-    if (this.bloomPass.blendMaterial) {
-      this.bloomPass.blendMaterial.blending = THREE.CustomBlending;
-      this.bloomPass.blendMaterial.blendEquation = THREE.AddEquation;
-      this.bloomPass.blendMaterial.blendSrc = THREE.OneFactor;
-      this.bloomPass.blendMaterial.blendDst = THREE.OneFactor;
-      this.bloomPass.blendMaterial.blendSrcAlpha = THREE.ZeroFactor;
-      this.bloomPass.blendMaterial.blendDstAlpha = THREE.OneFactor;
-    }
-
-    this.outputPass = new OutputPass();
-    const rawBgHex = typeof window !== 'undefined'
-      ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
-      : '#ffffff';
-    const initialBg = hexToSRGBVector(rawBgHex);
-
-    this.outputPass.material.uniforms['uBgColor'] = { value: initialBg };
-    this.outputPass.material.uniforms['uIsViewerMode'] = { value: 0.0 };
-    this.outputPass.material.fragmentShader = this.outputPass.material.fragmentShader
-      .replace(
-        'uniform sampler2D tDiffuse;',
-        'uniform sampler2D tDiffuse;\nuniform vec3 uBgColor;\nuniform float uIsViewerMode;'
-      )
-      .replace(
-        '#ifdef SRGB_TRANSFER',
-        'if ( uIsViewerMode > 0.5 ) {\n\t\t\t\tgl_FragColor.rgb = mix( vec3( 1.0 ), gl_FragColor.rgb, clamp( gl_FragColor.a, 0.0, 1.0 ) );\n\t\t\t}\n\n\t\t\t#ifdef SRGB_TRANSFER'
-      )
-      .replace(
-        /#endif\s*}/,
-        '#endif\n\t\t\tif ( uIsViewerMode <= 0.5 ) {\n\t\t\t\tgl_FragColor.rgb = mix( uBgColor, gl_FragColor.rgb, gl_FragColor.a );\n\t\t\t}\n\t\t\tgl_FragColor.a = 1.0;\n\t\t}'
-      );
-    this.outputPass.material.needsUpdate = true;
+    const menuRenderPass = new PPRenderPass(this.scene, this.camera);
+    this.menuComposer.addPass(menuRenderPass);
 
     const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
-    this.bokehPass = new EfficientBokehPass(this.gtaoPass, this.camera, {
+    this.menuBokehEffect = new MenuBokehEffect({
       focus: dofConf.focus ?? 2.0,
       aperture: dofConf.aperture ?? 0.003,
       maxblur: dofConf.maxblur ?? 0.003
     });
-    this.bokehPass.enabled = dofConf.enabled !== false;
+    this.menuBokehPass = new PPEffectPass(this.camera, this.menuBokehEffect);
+    this.menuBokehPass.enabled = dofConf.enabled !== false;
+    this.menuComposer.addPass(this.menuBokehPass);
 
-    this.smaaPass = new SMAAPass();
-    if ((this.smaaPass as any)._materialEdges) {
-      (this.smaaPass as any)._materialEdges.defines['SMAA_THRESHOLD'] = '0.04';
-      (this.smaaPass as any)._materialEdges.needsUpdate = true;
-    }
+    this.menuOutlineEffect = new PPOutlineEffect(this.scene, this.camera, { ...menuOutlineOptions });
+    this.menuOutlineEffect.selectionLayer = 11;
 
-    const pr = Math.min(this.renderer.getPixelRatio(), 1.5);
-    const prW = Math.floor(window.innerWidth * pr);
-    const prH = Math.floor(window.innerHeight * pr);
-    const menuRenderTarget = new THREE.WebGLRenderTarget(prW, prH, {
-      type: THREE.HalfFloatType,
-      samples: 0
-    });
+    const menuSmaaEffect = new PPSMAAEffect();
+    const menuEffectPass = new PPEffectPass(
+      this.camera,
+      this.menuOutlineEffect,
+      menuSmaaEffect
+    );
+    this.menuComposer.addPass(menuEffectPass);
 
-    this.menuComposer = new EffectComposer(this.renderer, menuRenderTarget);
-    this.menuComposer.setPixelRatio(pr);
-    this.menuComposer.addPass(renderScene);
-    this.menuComposer.addPass(this.gtaoPass);
-    this.menuComposer.addPass(this.bokehPass);
-    this.menuComposer.addPass(this.bloomPass);
-    this.menuComposer.addPass(this.smaaPass);
-    this.menuComposer.addPass(this.outputPass);
-
+    // ====================================================
+    // [2] 뷰어 모드 전용 pmndrs/postprocessing 파이프라인
+    // ====================================================
     this.viewerComposer = new PPComposer(this.renderer, {
       frameBufferType: THREE.HalfFloatType,
       multisampling: 2
@@ -1195,17 +1098,7 @@ class ThreeEngine {
     const viewerRenderPass = new PPRenderPass(this.scene, this.camera);
     this.viewerComposer.addPass(viewerRenderPass);
 
-    const outlineConf = VIEWER_CONFIG.visuals.outline;
-    this.viewerOutlineEffect = new PPOutlineEffect(this.scene, this.camera, {
-      blendFunction: BlendFunction.ALPHA,
-      edgeStrength: Number(outlineConf?.edgeStrength ?? 5.0),
-      pulseSpeed: 0.0,
-      visibleEdgeColor: new THREE.Color(outlineConf?.visibleEdgeColor || '#00a141').getHex(),
-      hiddenEdgeColor: new THREE.Color(outlineConf?.hiddenEdgeColor || '#006529').getHex(),
-      kernelSize: KernelSize.VERY_LARGE,
-      blur: true,
-      xRay: true
-    });
+    this.viewerOutlineEffect = new PPOutlineEffect(this.scene, this.camera, { ...viewerOutlineOptions });
     this.viewerGlitchEffect = new DigitalGlitchEffect();
 
     const viewerSmaaEffect = new PPSMAAEffect();
@@ -1216,6 +1109,8 @@ class ThreeEngine {
       viewerSmaaEffect
     );
     this.viewerComposer.addPass(viewerEffectPass);
+
+    this.syncSelectionConfig();
     this.updateOutlineConfig();
 
     window.addEventListener('resize', this.resizeHandler);
@@ -1245,12 +1140,8 @@ class ThreeEngine {
     }
     this.renderer?.dispose();
     this.handRenderer?.dispose();
-    this.gtaoPass?.dispose();
-    this.bokehPass?.dispose();
-    this.smaaPass?.dispose();
-    this.outlinePass?.dispose();
-    this.bloomPass?.dispose();
-    this.outputPass?.dispose();
+    this.menuBokehEffect?.dispose();
+    this.menuOutlineEffect?.dispose();
     this.menuComposer?.dispose();
     this.viewerComposer?.dispose();
     this.viewerOutlineEffect?.dispose();
@@ -1267,31 +1158,36 @@ class ThreeEngine {
 
     this.renderer?.setSize(window.innerWidth, window.innerHeight);
     this.handRenderer?.setSize(window.innerWidth, window.innerHeight);
-    const menuPr = Math.min(window.devicePixelRatio, 1.5);
-    this.menuComposer?.setPixelRatio(menuPr);
     this.menuComposer?.setSize(window.innerWidth, window.innerHeight);
     this.viewerComposer?.setSize(window.innerWidth, window.innerHeight);
-    this.bokehPass?.setSize(window.innerWidth, window.innerHeight);
   }
 
-  updateOutlineConfig(config?: any) {
-    const conf = config || VIEWER_CONFIG.visuals.outline;
+  syncSelectionConfig(config?: any) {
+    const conf = config || VIEWER_CONFIG.visuals.selection;
     if (!conf) return;
-    if (this.viewerOutlineEffect) {
-      if (conf.edgeStrength !== undefined) this.viewerOutlineEffect.edgeStrength = Number(conf.edgeStrength);
-      if (conf.visibleEdgeColor) this.viewerOutlineEffect.visibleEdgeColor.set(conf.visibleEdgeColor);
-      if (conf.hiddenEdgeColor) this.viewerOutlineEffect.hiddenEdgeColor.set(conf.hiddenEdgeColor);
-      if (conf.pulsePeriod !== undefined) {
-        this.viewerOutlineEffect.pulseSpeed = Number(conf.pulsePeriod) > 0 ? (1.0 / Number(conf.pulsePeriod)) : 0.0;
+    if (conf.tint_color) this.selectionColor = new THREE.Color(conf.tint_color).getHex();
+    if (conf.tint_alpha !== undefined) this.selectionAlpha = parseFloat(String(conf.tint_alpha));
+  }
+
+  updateOutlineConfig(config?: any, menuConfig?: any) {
+    const vConf = config || VIEWER_CONFIG.visuals.outline;
+    if (vConf && this.viewerOutlineEffect) {
+      if (vConf.edgeStrength !== undefined) this.viewerOutlineEffect.edgeStrength = Number(vConf.edgeStrength);
+      if (vConf.visibleEdgeColor) this.viewerOutlineEffect.visibleEdgeColor.set(vConf.visibleEdgeColor);
+      if (vConf.hiddenEdgeColor) this.viewerOutlineEffect.hiddenEdgeColor.set(vConf.hiddenEdgeColor);
+      if (vConf.pulsePeriod !== undefined) {
+        this.viewerOutlineEffect.pulseSpeed = Number(vConf.pulsePeriod) > 0 ? (1.0 / Number(vConf.pulsePeriod)) : 0.0;
       }
     }
-    if (this.outlinePass) {
-      if (conf.edgeStrength !== undefined) this.outlinePass.edgeStrength = Number(conf.edgeStrength);
-      if (conf.edgeGlow !== undefined) this.outlinePass.edgeGlow = Number(conf.edgeGlow);
-      if (conf.edgeThickness !== undefined) this.outlinePass.edgeThickness = Number(conf.edgeThickness);
-      if (conf.pulsePeriod !== undefined) this.outlinePass.pulsePeriod = Number(conf.pulsePeriod);
-      if (conf.visibleEdgeColor) this.outlinePass.visibleEdgeColor.set(conf.visibleEdgeColor);
-      if (conf.hiddenEdgeColor) this.outlinePass.hiddenEdgeColor.set(conf.hiddenEdgeColor);
+
+    const mConf = menuConfig || (VIEWER_CONFIG.visuals as any).menu_outline || vConf;
+    if (mConf && this.menuOutlineEffect) {
+      if (mConf.edgeStrength !== undefined) this.menuOutlineEffect.edgeStrength = Number(mConf.edgeStrength);
+      if (mConf.visibleEdgeColor) this.menuOutlineEffect.visibleEdgeColor.set(mConf.visibleEdgeColor);
+      if (mConf.hiddenEdgeColor) this.menuOutlineEffect.hiddenEdgeColor.set(mConf.hiddenEdgeColor);
+      if (mConf.pulsePeriod !== undefined) {
+        this.menuOutlineEffect.pulseSpeed = Number(mConf.pulsePeriod) > 0 ? (1.0 / Number(mConf.pulsePeriod)) : 0.0;
+      }
     }
   }
 
@@ -1321,21 +1217,21 @@ class ThreeEngine {
             if (s.mediapipe.connectors) Object.assign(VIEWER_CONFIG.visuals.mediapipe.connectors, s.mediapipe.connectors);
             if (s.mediapipe.landmarks) Object.assign(VIEWER_CONFIG.visuals.mediapipe.landmarks, s.mediapipe.landmarks);
           }
-          if (s.menu_glow) { VIEWER_CONFIG.visuals.menu_glow = s.menu_glow; }
-          else { VIEWER_CONFIG.visuals.menu_glow = { color: "#00a141", intensity: 10.0 }; }
           if (s.holo_hand) {
             VIEWER_CONFIG.visuals.holo_hand = Object.assign(VIEWER_CONFIG.visuals.holo_hand || {}, s.holo_hand);
             handEngine.updateHoloStyle(VIEWER_CONFIG.visuals.holo_hand);
           }
           if (s.selection) {
             VIEWER_CONFIG.visuals.selection = Object.assign(VIEWER_CONFIG.visuals.selection || {}, s.selection);
-            if (s.selection.tint_color) this.selectionColor = new THREE.Color(s.selection.tint_color).getHex();
-            if (s.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(s.selection.tint_alpha);
+            this.syncSelectionConfig(VIEWER_CONFIG.visuals.selection);
           }
           if (s.outline) {
             VIEWER_CONFIG.visuals.outline = Object.assign(VIEWER_CONFIG.visuals.outline || {}, s.outline);
-            this.updateOutlineConfig(VIEWER_CONFIG.visuals.outline);
           }
+          if (s.menu_outline) {
+            (VIEWER_CONFIG.visuals as any).menu_outline = Object.assign((VIEWER_CONFIG.visuals as any).menu_outline || {}, s.menu_outline);
+          }
+          this.updateOutlineConfig(VIEWER_CONFIG.visuals.outline, (VIEWER_CONFIG.visuals as any).menu_outline);
         }
       }
       this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
@@ -1343,7 +1239,6 @@ class ThreeEngine {
       onProgress(100);
     } catch (e) {
       console.error("[DEBUG] 카탈로그 로드 실패:", e);
-      VIEWER_CONFIG.visuals.menu_glow = { color: "#00a141", intensity: 10.0 };
       onProgress(100);
     }
   }
@@ -2487,28 +2382,23 @@ class ThreeEngine {
       this.viewerLightGroup.visible = !isMenu;
       this.renderStatusHudDom();
     }
-    if (this.outputPass?.material?.uniforms?.uIsViewerMode) {
-      this.outputPass.material.uniforms.uIsViewerMode.value = isMenu ? 0.0 : 1.0;
-    }
 
-    if (state.appState === 'MENU') {
+    if (isMenu) {
       const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
       this.menuGroup.rotation.y += (idealRotY - this.menuGroup.rotation.y) * 0.1; this.menuGroup.position.y += (idealPosY - this.menuGroup.position.y) * 0.1;
       if (this.isIntroAnimating) { this.camera.lookAt(this.introCameraLookAt); } else { this.camera.lookAt(0, this.camera.position.y, -5); }
 
-      if (this.bokehPass && this.bokehPass.enabled) {
+      if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
         if (this.transitionData.isActive && this.transitionData.mesh) {
           this.transitionData.mesh.getWorldPosition(this.focusCardWorldPos);
           const targetDist = this.camera.position.distanceTo(this.focusCardWorldPos);
           this.currentMenuFocusDistance = targetDist;
-          this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
+          this.menuBokehEffect.focus = this.currentMenuFocusDistance;
         } else if (this.isIntroAnimating || this.isFirstMenuLoad) {
-          // 인트로 애니메이션 및 최초 로딩 단계에서는 날아오는 카드/카메라 위치에 의해 초점 거리가 튀지 않도록
-          // 정면 첫 유리판 기준 거리(2.0)로 초점을 고정하여, 카메라가 정면에 도달하는 순간 즉각적으로 완벽한 초점이 맺히도록 함
           const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
           const defaultFocus = Number(dofConf.focus ?? 2.0);
           this.currentMenuFocusDistance = defaultFocus;
-          this.bokehPass.uniforms['focus'].value = defaultFocus;
+          this.menuBokehEffect.focus = defaultFocus;
         } else {
           const activeIdx = Math.round(this.targetScrollIndex);
           const activeCard = this.menuGroup.children.find(
@@ -2523,13 +2413,16 @@ class ThreeEngine {
             } else {
               this.currentMenuFocusDistance += diff * 0.25;
             }
-            this.bokehPass.uniforms['focus'].value = this.currentMenuFocusDistance;
+            this.menuBokehEffect.focus = this.currentMenuFocusDistance;
           }
         }
       }
-    } else { this.camera.lookAt(0, 0, 0); }
 
-    if (state.appState !== 'MENU') {
+      if (!this.transitionData.isActive) {
+        this.updateSelectionFades(delta);
+      }
+    } else {
+      this.camera.lookAt(0, 0, 0);
       if (this.mixer) this.mixer.update(delta);
 
       this.currentZoomPercent += (state.targetZoomPercent - this.currentZoomPercent) * 0.05;
@@ -2543,19 +2436,33 @@ class ThreeEngine {
       this.updateJointAnimations();
       this.updateDynamicHoses();
       this.updateSelectionFades(delta);
-    } else {
-      this.updateMenuGlowAnimations();
     }
 
-    if (state.appState === 'MENU') {
+    if (isMenu) {
       if (this.glitchEndTime > 0) {
         this.glitchEndTime = 0;
         if (this.viewerGlitchEffect) {
           this.viewerGlitchEffect.setActive(false);
         }
       }
+
+      // 나선형 유리판과 카메라 간의 거리에 연동하여 아웃라인 edgeStrength 자동 스케일링
+      if (this.menuOutlineEffect && this.currentHoverMesh) {
+        const menuOutlineConf = (VIEWER_CONFIG.visuals as any).menu_outline || {};
+        const baseStrength = Number(menuOutlineConf.edgeStrength ?? 25.0);
+        const refDist = Number(menuOutlineConf.refDist ?? 2.0); // 정면 활성 유리판 기준 거리 (2.0)
+        const minClamp = Number(menuOutlineConf.minClamp ?? 0.3);
+        const maxClamp = Number(menuOutlineConf.maxClamp ?? 3.0);
+
+        this.currentHoverMesh.getWorldPosition(this._tempHoverWorldPos);
+        const dist = Math.max(0.1, this.camera.position.distanceTo(this._tempHoverWorldPos));
+        const distanceFactor = refDist / dist;
+        const clampedFactor = Math.max(minClamp, Math.min(maxClamp, distanceFactor));
+        this.menuOutlineEffect.edgeStrength = baseStrength * clampedFactor;
+      }
+
       if (this.menuComposer) {
-        this.menuComposer.render();
+        this.menuComposer.render(delta);
       } else {
         this.renderer?.render(this.scene, this.camera);
       }
@@ -2574,7 +2481,7 @@ class ThreeEngine {
         }
       }
       if (this.viewerOutlineEffect && this.selectedMesh) {
-        const baseStrength = Number(VIEWER_CONFIG.visuals.outline?.edgeStrength ?? 5.0);
+        const baseStrength = Number(VIEWER_CONFIG.visuals.outline?.edgeStrength ?? 10.0);
         const zoomFactor = this.currentZoomPercent / 100;
         const clampedFactor = Math.max(0.3, Math.min(3.0, zoomFactor));
         this.viewerOutlineEffect.edgeStrength = baseStrength * clampedFactor;
@@ -2582,7 +2489,7 @@ class ThreeEngine {
       if (this.viewerComposer) {
         this.viewerComposer.render(delta);
       } else if (this.menuComposer) {
-        this.menuComposer.render();
+        this.menuComposer.render(delta);
       } else {
         this.renderer?.render(this.scene, this.camera);
       }
@@ -2710,41 +2617,59 @@ class ThreeEngine {
   }
 
   updateSelectionFades(delta: number) {
-    if (this.selectionFades.size === 0) return; const speed = 1.0 / this.SELECTION_FADE_DURATION;
+    if (this.selectionFades.size === 0) return;
+    const speed = 1.0 / this.SELECTION_FADE_DURATION;
     for (const [uuid, data] of this.selectionFades.entries()) {
-      const { mesh, target, current } = data; let next = current;
-      if (target > current) next = Math.min(target, current + speed * delta); else next = Math.max(target, current - speed * delta);
-      data.current = next; mesh.userData.selectionWeight = next;
+      const { mesh, target, current } = data;
+      let next = current;
+      if (target > current) next = Math.min(target, current + speed * delta);
+      else next = Math.max(target, current - speed * delta);
+      data.current = next;
+      mesh.userData.selectionWeight = next;
       this._tempSelectionColor.setHex(this.selectionColor);
       const intensity = this.selectionAlpha * next * 0.25;
       this._tempSelectionColor.multiplyScalar(intensity);
-      if (Array.isArray(mesh.material)) {
-        mesh.material.forEach((mat: any) => { if (mat?.emissive) mat.emissive.copy(this._tempSelectionColor); });
+
+      if (mesh.userData?.isMenuItem && Array.isArray(mesh.material)) {
+        // [메뉴 카드] 앞뒷면(material[0])은 완전히 제외하고, 오직 옆면 베벨(material[1])에만 Emissive Tint 적용
+        const sideMat = mesh.material[1];
+        if (sideMat?.emissive) {
+          sideMat.emissive.copy(this._tempSelectionColor);
+          sideMat.emissiveIntensity = 1.0;
+        }
+        const faceMat = mesh.material[0];
+        if (faceMat?.emissive && faceMat.emissive.getHex() !== 0x000000) {
+          faceMat.emissive.set(0x000000);
+          faceMat.emissiveIntensity = 0.0;
+        }
+      } else if (Array.isArray(mesh.material)) {
+        mesh.material.forEach((mat: any) => {
+          if (mat?.emissive) {
+            mat.emissive.copy(this._tempSelectionColor);
+            mat.emissiveIntensity = 1.0;
+          }
+        });
       } else if (mesh.material?.emissive) {
         mesh.material.emissive.copy(this._tempSelectionColor);
+        mesh.material.emissiveIntensity = 1.0;
       }
-      if ((target === 0 && next === 0) || (target === 1 && next === 1)) this.selectionFades.delete(uuid);
+
+      if ((target === 0 && next === 0) || (target === 1 && next === 1)) {
+        if (target === 0) {
+          if (mesh.userData?.isMenuItem && Array.isArray(mesh.material)) {
+            const sideMat = mesh.material[1];
+            if (sideMat?.emissive) sideMat.emissive.set(0x000000);
+          } else if (Array.isArray(mesh.material)) {
+            mesh.material.forEach((mat: any) => { if (mat?.emissive) mat.emissive.set(0x000000); });
+          } else if (mesh.material?.emissive) {
+            mesh.material.emissive.set(0x000000);
+          }
+        }
+        this.selectionFades.delete(uuid);
+      }
     }
   }
 
-  updateMenuGlowAnimations() {
-    if (this.menuHoverFades.size === 0) return; const now = performance.now(); const keysToDelete = [];
-    const maxIntensity = typeof VIEWER_CONFIG.visuals.menu_glow?.intensity === 'number' ? VIEWER_CONFIG.visuals.menu_glow.intensity : parseFloat(String(VIEWER_CONFIG.visuals.menu_glow?.intensity || '10.0'));
-    for (const [uuid, data] of this.menuHoverFades.entries()) {
-      const { mesh, start, target, startTime, color } = data; const elapsed = now - startTime; let progress = elapsed / this.MENU_FADE_DURATION; if (progress > 1.0) progress = 1.0;
-      const currentIntensity = start + (target - start) * progress; const sideMat = mesh.material[1];
-      if (sideMat) {
-        sideMat.emissiveIntensity = currentIntensity;
-        this._tempGlowColor.set(color);
-        sideMat.emissive.copy(this._tempGlowColor);
-        let tintRatio = currentIntensity / maxIntensity; if (tintRatio < 0) tintRatio = 0; if (tintRatio > 1) tintRatio = 1;
-        this._tempBaseWhiteColor.set(0xffffff);
-        sideMat.color.copy(this._tempBaseWhiteColor).lerp(this._tempGlowColor, tintRatio * 0.5);
-      }
-      if (progress >= 1.0) { keysToDelete.push(uuid); }
-    }
-    keysToDelete.forEach(key => this.menuHoverFades.delete(key));
-  }
 
   checkRaycast(normalizedX: number, normalizedY: number) {
     if (this.selectableNodeNames.length === 0) return null;
@@ -2786,8 +2711,8 @@ class ThreeEngine {
     const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
     const defaultFocus = Number(dofConf.focus ?? 2.0);
     this.currentMenuFocusDistance = defaultFocus;
-    if (this.bokehPass && this.bokehPass.enabled) {
-      this.bokehPass.uniforms['focus'].value = defaultFocus;
+    if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
+      this.menuBokehEffect.focus = defaultFocus;
     }
 
     const startCamPos = new THREE.Vector3(0, 12, 2);
@@ -2817,8 +2742,8 @@ class ThreeEngine {
         this.camera.position.copy(endCamPos); this.camera.zoom = endZoom; this.camera.updateProjectionMatrix();
         this.isIntroAnimating = false; this.isFirstMenuLoad = false;
         this.currentMenuFocusDistance = defaultFocus;
-        if (this.bokehPass && this.bokehPass.enabled) {
-          this.bokehPass.uniforms['focus'].value = defaultFocus;
+        if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
+          this.menuBokehEffect.focus = defaultFocus;
         }
       }
     });
@@ -2840,26 +2765,40 @@ class ThreeEngine {
   }
 
   registerFade(mesh: any, targetWeight: number) {
-    if (!this.selectionFades.has(mesh.uuid)) { this.selectionFades.set(mesh.uuid, { mesh: mesh, current: mesh.userData.selectionWeight || 0, target: targetWeight }); }
-    else { this.selectionFades.get(mesh.uuid).target = targetWeight; }
-  }
-
-  registerMenuFade(mesh: any, targetIntensity: number, colorHex: string | number) {
-    if (!mesh) return; let startIntensity = 0; const sideMat = mesh.material[1]; if (sideMat) { startIntensity = sideMat.emissiveIntensity; }
-    this.menuHoverFades.set(mesh.uuid, { mesh: mesh, startTime: performance.now(), start: startIntensity, target: targetIntensity, color: colorHex });
+    if (!this.selectionFades.has(mesh.uuid)) {
+      this.selectionFades.set(mesh.uuid, { mesh: mesh, current: mesh.userData.selectionWeight || 0, target: targetWeight });
+    } else {
+      this.selectionFades.get(mesh.uuid).target = targetWeight;
+    }
   }
 
   updateMenuHoverEffect(targetMesh: any) {
-    const glowConfig = VIEWER_CONFIG.visuals.menu_glow || { color: "#00a141", intensity: 10.0 };
-    const maxIntensity = typeof glowConfig.intensity === 'number' ? glowConfig.intensity : parseFloat(String(glowConfig.intensity));
-    if (this.currentHoverMesh && this.currentHoverMesh !== targetMesh) { this.registerMenuFade(this.currentHoverMesh, 0.0, glowConfig.color); }
-    if (targetMesh) {
-      if (this.currentHoverMesh !== targetMesh) {
-        this.registerMenuFade(targetMesh, maxIntensity, glowConfig.color);
-        if (targetMesh.userData.scrambler && targetMesh.userData.originalName) { targetMesh.userData.scrambler.setText(targetMesh.userData.originalName); }
-        this.currentHoverMesh = targetMesh;
+    const effectiveTarget = (this.transitionData.isActive || this.isIntroAnimating) ? null : targetMesh;
+
+    if (this.currentHoverMesh !== effectiveTarget) {
+      if (this.currentHoverMesh) {
+        this.registerFade(this.currentHoverMesh, 0);
       }
-    } else { this.currentHoverMesh = null; }
+
+      this.currentHoverMesh = effectiveTarget || null;
+
+      if (this.currentHoverMesh) {
+        this.registerFade(this.currentHoverMesh, 1);
+
+        if (this.menuOutlineEffect) {
+          this.menuOutlineEffect.selection.clear();
+          this.menuOutlineEffect.selection.set([this.currentHoverMesh]);
+        }
+
+        if (this.currentHoverMesh.userData?.scrambler && this.currentHoverMesh.userData?.originalName) {
+          this.currentHoverMesh.userData.scrambler.setText(this.currentHoverMesh.userData.originalName);
+        }
+      } else {
+        if (this.menuOutlineEffect) {
+          this.menuOutlineEffect.selection.clear();
+        }
+      }
+    }
   }
 
   getPartMeshes(targetObj: THREE.Object3D | null): THREE.Mesh[] {
@@ -2927,10 +2866,6 @@ class ThreeEngine {
           this.viewerOutlineEffect.selection.set(targetMeshes);
         }
 
-        if (this.outlinePass) {
-          this.outlinePass.selectedObjects = targetMeshes;
-        }
-
         const jointId = this.getSelectedJointId();
         const displayName = jointId
           ? jointId.replace('_joint', '').toUpperCase()
@@ -2943,7 +2878,6 @@ class ThreeEngine {
         prevMeshes.forEach(m => this.registerFade(m, 0));
         this.selectedMesh = null;
         if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
-        if (this.outlinePass) this.outlinePass.selectedObjects = [];
         store.setSelectedPart("Ready");
       }
     }
@@ -2986,6 +2920,9 @@ class ThreeEngine {
 
   animateTransitionToViewer() {
     if (!this.transitionData.isActive || this.transitionData.mode !== 'toViewer') return;
+    this.updateMenuHoverEffect(null);
+    this.selectionFades.clear();
+
     const targetPos = new THREE.Vector3(0, 0, -2.5);
     const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
     const targetScale = new THREE.Vector3(4, 4, 4);
@@ -3005,15 +2942,13 @@ class ThreeEngine {
         this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetQuat, eased);
         this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetScale, eased);
 
-        // [방향 A: DOF 아웃포커스 연출] 카드가 전진할수록 조리개를 열어 배경과 타 메뉴판을 몽환적으로 블러 처리
-        if (this.bokehPass && this.bokehPass.enabled) {
+        if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           const dofFactor = Math.sin(eased * Math.PI * 0.5);
-          this.bokehPass.uniforms['aperture'].value = baseAperture + (targetAperture - baseAperture) * dofFactor;
-          this.bokehPass.uniforms['maxblur'].value = baseMaxblur + (targetMaxblur - baseMaxblur) * dofFactor;
+          this.menuBokehEffect.aperture = baseAperture + (targetAperture - baseAperture) * dofFactor;
+          this.menuBokehEffect.maxblur = baseMaxblur + (targetMaxblur - baseMaxblur) * dofFactor;
         }
 
         const flashFactor = Math.pow(eased, 4);
-        this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
         this.transitionData.mesh.traverse((child: any) => {
           if (child.isMesh) {
             const materials = Array.isArray(child.material) ? child.material : [child.material];
@@ -3029,9 +2964,9 @@ class ThreeEngine {
       },
       onComplete: () => {
         this.transitionData.isActive = false;
-        if (this.bokehPass && this.bokehPass.enabled) {
-          this.bokehPass.uniforms['aperture'].value = baseAperture;
-          this.bokehPass.uniforms['maxblur'].value = baseMaxblur;
+        if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
+          this.menuBokehEffect.aperture = baseAperture;
+          this.menuBokehEffect.maxblur = baseMaxblur;
         }
         if (window.viewerController) {
           window.viewerController.switchToViewer(this.transitionData.meshId, this.transitionData.meshName);
@@ -3071,22 +3006,23 @@ class ThreeEngine {
         this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased);
         this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
 
-        // 메뉴로 복귀할 때는 조리개를 서서히 기본값으로 닫아줌
-        if (this.bokehPass && this.bokehPass.enabled) {
+        if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           const dofFactor = Math.sin((1.0 - eased) * Math.PI * 0.5);
-          this.bokehPass.uniforms['aperture'].value = baseAperture + (targetAperture - baseAperture) * dofFactor;
-          this.bokehPass.uniforms['maxblur'].value = baseMaxblur + (targetMaxblur - baseMaxblur) * dofFactor;
+          this.menuBokehEffect.aperture = baseAperture + (targetAperture - baseAperture) * dofFactor;
+          this.menuBokehEffect.maxblur = baseMaxblur + (targetMaxblur - baseMaxblur) * dofFactor;
         }
 
         const flashFactor = Math.pow(1.0 - eased, 4);
-        this.bloomPass.strength = 0.2 + (3.0 - 0.2) * flashFactor;
         this.transitionData.mesh.traverse((child: any) => {
           if (child.isMesh) {
             const materials = Array.isArray(child.material) ? child.material : [child.material];
             materials.forEach((m: any) => {
               m.emissive.set(0xffffff);
               m.emissiveIntensity = flashFactor * 20;
-              if (eased >= 1.0) { m.emissive.set(0x000000); }
+              if (eased >= 1.0) {
+                m.emissive.set(0x000000);
+                m.emissiveIntensity = 1.0;
+              }
             });
           }
         });
@@ -3096,16 +3032,19 @@ class ThreeEngine {
             materials.forEach((m: any) => {
               m.emissive.set(0xffffff);
               m.emissiveIntensity = flashFactor * 20;
-              if (eased >= 1.0) { m.emissive.set(0x000000); }
+              if (eased >= 1.0) {
+                m.emissive.set(0x000000);
+                m.emissiveIntensity = 1.0;
+              }
             });
           }
         });
       },
       onComplete: () => {
         this.transitionData.isActive = false;
-        if (this.bokehPass && this.bokehPass.enabled) {
-          this.bokehPass.uniforms['aperture'].value = baseAperture;
-          this.bokehPass.uniforms['maxblur'].value = baseMaxblur;
+        if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
+          this.menuBokehEffect.aperture = baseAperture;
+          this.menuBokehEffect.maxblur = baseMaxblur;
         }
         if (this.transitionData.mesh) {
           this.menuGroup.attach(this.transitionData.mesh);
@@ -3136,13 +3075,14 @@ class ThreeEngine {
         }
       }
       mesh.scale.set(1, 1, 1);
+      mesh.userData.selectionWeight = 0;
       mesh.traverse((child: any) => {
         if (child.isMesh) {
           const materials = Array.isArray(child.material) ? child.material : [child.material];
           materials.forEach((m: any) => {
             if (m.emissive) {
               m.emissive.set(0x000000);
-              m.emissiveIntensity = 0;
+              m.emissiveIntensity = 1.0;
             }
             if (m.opacity !== undefined) m.opacity = 1.0;
           });
@@ -3153,13 +3093,18 @@ class ThreeEngine {
   }
 
   resetMenuCardVisuals() {
-    this.bloomPass.strength = 0.2;
+    this.syncSelectionConfig();
+    this.updateOutlineConfig();
+    this.selectionFades.clear();
+    this.currentHoverMesh = null;
+    if (this.menuOutlineEffect) this.menuOutlineEffect.selection.clear();
+
     const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
-    if (this.bokehPass && this.bokehPass.enabled) {
-      this.bokehPass.uniforms['aperture'].value = Number(dofConf.aperture ?? 0.003);
-      this.bokehPass.uniforms['maxblur'].value = Number(dofConf.maxblur ?? 0.003);
+    if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
+      this.menuBokehEffect.aperture = Number(dofConf.aperture ?? 0.003);
+      this.menuBokehEffect.maxblur = Number(dofConf.maxblur ?? 0.003);
       const defaultFocus = Number(dofConf.focus ?? 2.0);
-      this.bokehPass.uniforms['focus'].value = defaultFocus;
+      this.menuBokehEffect.focus = defaultFocus;
       this.currentMenuFocusDistance = defaultFocus;
     }
     if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.menuGroup) {
@@ -3177,11 +3122,12 @@ class ThreeEngine {
           }
         }
         child.scale.set(1, 1, 1);
+        child.userData.selectionWeight = 0;
         const materials = Array.isArray(child.material) ? child.material : [child.material];
         materials.forEach((m: any) => {
           if (m.emissive) {
             m.emissive.set(0x000000);
-            m.emissiveIntensity = 0;
+            m.emissiveIntensity = 1.0;
           }
           if (m.opacity !== undefined) m.opacity = 1.0;
         });
@@ -3192,8 +3138,12 @@ class ThreeEngine {
 
   startTransitionToViewer(mesh: any) {
     if (this.isTransitioning || this.transitionData.isActive) return;
-    this.transitionData.isActive = true; this.transitionData.mode = 'autoScroll';
-    this.transitionData.meshId = mesh.userData.id; this.transitionData.meshName = mesh.userData.name; this.transitionData.mesh = mesh;
+    this.updateMenuHoverEffect(null);
+    this.transitionData.isActive = true;
+    this.transitionData.mode = 'autoScroll';
+    this.transitionData.meshId = mesh.userData.id;
+    this.transitionData.meshName = mesh.userData.name;
+    this.transitionData.mesh = mesh;
     const selectedIdx = this.CATALOG_DATA.findIndex((item: any) => item.id === this.transitionData.meshId);
     if (selectedIdx !== -1) { this.targetScrollIndex = selectedIdx; }
     this.waitForScrollAndPop();
@@ -3217,7 +3167,6 @@ class ThreeEngine {
     this.currentModelRoot = null;
     this.JOINT_CONFIG = []; this.selectableNodeNames = []; this.selectedMesh = null; this.selectionFades.clear();
     if (this.viewerOutlineEffect) this.viewerOutlineEffect.selection.clear();
-    if (this.outlinePass) this.outlinePass.selectedObjects = [];
     if (this.mixer) { this.mixer.stopAllAction(); this.mixer = null; }
     for (let key in this.loadedJoints) delete this.loadedJoints[key];
     for (let key in this.jointRings) { if (this.jointRings[key].geometry) this.jointRings[key].geometry.dispose(); if ((this.jointRings[key] as any).material) (this.jointRings[key] as any).material.dispose(); delete this.jointRings[key]; }

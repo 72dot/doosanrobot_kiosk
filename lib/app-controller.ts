@@ -151,8 +151,7 @@ export class AppController {
 
         threeEngine.clearViewerMemory();
 
-        threeEngine.menuHoverFades.clear();
-        threeEngine.currentHoverMesh = null;
+        threeEngine.updateMenuHoverEffect(null);
         threeEngine.resetMenuCardVisuals();
 
         // 메뉴 갤러리가 비어있거나 카드 개수가 다르면 새로 로드하고, 정상이면 캐시된 갤러리 즉시 재사용
@@ -191,7 +190,6 @@ export class AppController {
                 foundMesh.position.set(0, 0, -2.5);
                 foundMesh.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
                 foundMesh.scale.set(4, 4, 4);
-                threeEngine.bloomPass.strength = 3.0;
                 foundMesh.traverse((child: any) => {
                     if (child.isMesh) {
                         const materials = Array.isArray(child.material) ? child.material : [child.material];
@@ -238,7 +236,6 @@ export class AppController {
         // Preloader 페이드인 대기 (완전히 덮인 후 화면 뒤 교체)
         await new Promise(resolve => setTimeout(resolve, 400));
 
-        threeEngine.bloomPass.strength = 0.2;
         threeEngine.restoreTransitionCard();
         threeEngine.resetMenuCardVisuals();
         threeEngine.clearViewerMemory();

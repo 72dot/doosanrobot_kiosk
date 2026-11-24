@@ -1033,7 +1033,7 @@ class ThreeEngine {
       handContainer.appendChild(this.handRenderer.domElement);
     }
 
-    const viewerOutlineConf = VIEWER_CONFIG.visuals.outline;
+    const viewerOutlineConf = (VIEWER_CONFIG.visuals as any).viewer_outline;
     const viewerOutlineOptions = {
       blendFunction: BlendFunction.ALPHA,
       edgeStrength: Number(viewerOutlineConf?.edgeStrength ?? 10.0),
@@ -1042,7 +1042,7 @@ class ThreeEngine {
       hiddenEdgeColor: new THREE.Color(viewerOutlineConf?.hiddenEdgeColor || '#006529').getHex(),
       kernelSize: KernelSize.VERY_LARGE,
       blur: true,
-      xRay: true
+      xRay: viewerOutlineConf?.xRay !== false
     };
 
     const menuOutlineConf = (VIEWER_CONFIG.visuals as any).menu_outline;
@@ -1170,7 +1170,7 @@ class ThreeEngine {
   }
 
   updateOutlineConfig(config?: any, menuConfig?: any) {
-    const vConf = config || VIEWER_CONFIG.visuals.outline;
+    const vConf = config || (VIEWER_CONFIG.visuals as any).viewer_outline;
     if (vConf && this.viewerOutlineEffect) {
       if (vConf.edgeStrength !== undefined) this.viewerOutlineEffect.edgeStrength = Number(vConf.edgeStrength);
       if (vConf.visibleEdgeColor) this.viewerOutlineEffect.visibleEdgeColor.set(vConf.visibleEdgeColor);
@@ -1225,13 +1225,14 @@ class ThreeEngine {
             VIEWER_CONFIG.visuals.selection = Object.assign(VIEWER_CONFIG.visuals.selection || {}, s.selection);
             this.syncSelectionConfig(VIEWER_CONFIG.visuals.selection);
           }
-          if (s.outline) {
-            VIEWER_CONFIG.visuals.outline = Object.assign(VIEWER_CONFIG.visuals.outline || {}, s.outline);
+          if (s.viewer_outline) {
+            (VIEWER_CONFIG.visuals as any).viewer_outline = Object.assign((VIEWER_CONFIG.visuals as any).viewer_outline || {}, s.viewer_outline);
           }
           if (s.menu_outline) {
             (VIEWER_CONFIG.visuals as any).menu_outline = Object.assign((VIEWER_CONFIG.visuals as any).menu_outline || {}, s.menu_outline);
           }
-          this.updateOutlineConfig(VIEWER_CONFIG.visuals.outline, (VIEWER_CONFIG.visuals as any).menu_outline);
+          const vConf = (VIEWER_CONFIG.visuals as any).viewer_outline;
+          this.updateOutlineConfig(vConf, (VIEWER_CONFIG.visuals as any).menu_outline);
         }
       }
       this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
@@ -2481,9 +2482,13 @@ class ThreeEngine {
         }
       }
       if (this.viewerOutlineEffect && this.selectedMesh) {
-        const baseStrength = Number(VIEWER_CONFIG.visuals.outline?.edgeStrength ?? 10.0);
-        const zoomFactor = this.currentZoomPercent / 100;
-        const clampedFactor = Math.max(0.3, Math.min(3.0, zoomFactor));
+        const viewerOutlineConf = (VIEWER_CONFIG.visuals as any).viewer_outline || {};
+        const baseStrength = Number(viewerOutlineConf.edgeStrength ?? 10.0);
+        const refZoom = Number(viewerOutlineConf.refZoom ?? 100);
+        const minClamp = Number(viewerOutlineConf.minClamp ?? 0.3);
+        const maxClamp = Number(viewerOutlineConf.maxClamp ?? 3.0);
+        const zoomFactor = this.currentZoomPercent / refZoom;
+        const clampedFactor = Math.max(minClamp, Math.min(maxClamp, zoomFactor));
         this.viewerOutlineEffect.edgeStrength = baseStrength * clampedFactor;
       }
       if (this.viewerComposer) {

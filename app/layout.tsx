@@ -4,10 +4,10 @@ import "./globals.css";
 export const dynamic = 'force-dynamic';
 
 export const metadata: Metadata = {
-  title: "HD HYUNDAI ROBOTICS | ROBOT VIEWER",
-  description: "HD Hyundai Robotics Viewer Kiosk",
+  title: "HD HYUNDAI ROBOTICS | ROBOT GALLERY",
+  description: "HD Hyundai Robotics : Hand Gesture Interaction System",
   icons: {
-    icon: "https://72dot.com/viewer/img/hdrobotics_symbol.svg",
+    icon: "/img/hdrobotics_symbol.svg",
   },
 };
 

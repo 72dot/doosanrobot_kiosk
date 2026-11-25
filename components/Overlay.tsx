@@ -146,7 +146,7 @@ export function Overlay() {
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-[#6b7280] font-medium">
-                HD Hyundai Robotics · Hand Gesture Interaction System
+                HD Hyundai Robotics : Hand Gesture Interaction System
               </p>
             </div>
           </div>

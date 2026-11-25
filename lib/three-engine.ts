@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { OBB } from 'three/addons/math/OBB.js';
+import { HorizontalBlurShader } from 'three/addons/shaders/HorizontalBlurShader.js';
+import { VerticalBlurShader } from 'three/addons/shaders/VerticalBlurShader.js';
 import {
   EffectComposer as PPComposer,
   RenderPass as PPRenderPass,
@@ -778,6 +780,272 @@ class MenuBokehEffect extends Effect {
   get maxblur(): number { return this.maxblurUniform.value; }
 }
 
+class ContactShadowFloor {
+  public group = new THREE.Group();
+  public cubeMesh: THREE.Mesh;
+  public fillPlane: THREE.Mesh;
+  public shadowPlane: THREE.Mesh;
+  private blurPlane: THREE.Mesh;
+  private blurCamera: THREE.OrthographicCamera;
+  private shadowCamera: THREE.OrthographicCamera;
+  private renderTarget: THREE.WebGLRenderTarget;
+  private renderTargetBlur: THREE.WebGLRenderTarget;
+  private depthMaterial: THREE.MeshDepthMaterial;
+  private horizontalBlurMaterial: THREE.ShaderMaterial;
+  private verticalBlurMaterial: THREE.ShaderMaterial;
+
+  private blurAmount: number;
+  private shadowOpacity: number;
+  public planeSize: number;
+
+  constructor(config: any) {
+    const radius = Number(config.radius ?? 2.5);
+    const size = radius * 2;
+    this.planeSize = size;
+    this.blurAmount = Number(config.shadow_blur ?? 0.5);
+    const darkness = Number(config.shadow_darkness ?? 1.0);
+    this.shadowOpacity = Number(config.shadow_opacity ?? 1.0);
+    const planeColor = config.plane_color || '#ffffff';
+    const planeOpacity = Number(config.plane_opacity ?? 1.0);
+
+    const RT_SIZE = 512;
+
+    this.renderTarget = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
+    this.renderTarget.texture.generateMipmaps = false;
+
+    this.renderTargetBlur = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
+    this.renderTargetBlur.texture.generateMipmaps = false;
+
+    // 1. BVH 물리 충돌용 Cube (화면 미출력, visible = false)
+    // 윗면이 정확히 y = 0에 오도록 translate
+    const cubeThickness = 0.04;
+    const cubeGeo = new THREE.BoxGeometry(size, cubeThickness, size);
+    cubeGeo.translate(0, -cubeThickness * 0.5, 0);
+
+    const cubeMat = new THREE.MeshBasicMaterial({ visible: false });
+    this.cubeMesh = new THREE.Mesh(cubeGeo, cubeMat);
+    this.cubeMesh.name = 'base_plate_cube';
+    this.cubeMesh.visible = false;
+    this.cubeMesh.castShadow = false;
+    this.cubeMesh.receiveShadow = false;
+    this.group.add(this.cubeMesh);
+
+    // 2. 바닥 평면 지오메트리 (공식 webgl_shadow_contact 예제 구조 유지, 원형으로 변경)
+    // CircleGeometry(radius, segments)를 rotateX(Math.PI / 2)로 XZ 평면에 눕힘
+    // fillPlane / shadowPlane이 동일 지오메트리를 공유하여 메모리 절약
+    const circleGeometry = new THREE.CircleGeometry(size / 2, 64).rotateX(Math.PI / 2);
+
+    // 2-1. 바닥 색상 채움 평면 (fillPlane) — 원형
+    // rotateX(Math.PI)로 윗면(FrontSide, +Y)을 향하게 함
+    // 카메라가 바닥 아래(-Y)로 내려가면 백페이스 컬링으로 100% 자동 투명화!
+    const fillPlaneMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(planeColor),
+      opacity: planeOpacity,
+      transparent: planeOpacity < 1.0,
+      depthWrite: false,
+      side: THREE.FrontSide
+    });
+    this.fillPlane = new THREE.Mesh(circleGeometry, fillPlaneMat);
+    this.fillPlane.name = 'base_plate_fill';
+    this.fillPlane.rotateX(Math.PI);
+    this.fillPlane.position.y = -0.0001; // 그림자 평면 바로 아래
+    this.fillPlane.renderOrder = 0;
+    this.fillPlane.castShadow = false;
+    this.fillPlane.receiveShadow = false;
+    this.group.add(this.fillPlane);
+
+    // 2-2. Contact Shadow 텍스처 수용 평면 (shadowPlane) — 원형
+    // scale.y = -1로 텍스처 Y 반전을 보정, renderOrder = 1, depthWrite = false
+    // 카메라가 바닥 아래로 내려가면 그림자도 뒷면이 되어 자동 투명화!
+    const shadowPlaneMat = new THREE.MeshBasicMaterial({
+      map: this.renderTarget.texture,
+      opacity: this.shadowOpacity,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.FrontSide
+    });
+    this.shadowPlane = new THREE.Mesh(circleGeometry, shadowPlaneMat);
+    this.shadowPlane.name = 'base_plate_shadow';
+    this.shadowPlane.scale.y = -1;
+    this.shadowPlane.renderOrder = 1;
+    this.shadowPlane.castShadow = false;
+    this.shadowPlane.receiveShadow = false;
+    this.group.add(this.shadowPlane);
+
+    // 4. 가우시안 블러용 독립 단위 쿼드 및 카메라 (공식 예제 완전 일치)
+    // 1x1 Plane과 OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1)로 Near-plane 클리핑 원천 차단
+    this.blurPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1));
+    this.blurPlane.visible = false;
+
+    this.blurCamera = new THREE.OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1);
+    this.blurCamera.position.set(0, 0, 0.5);
+    this.blurCamera.lookAt(0, 0, 0);
+
+    // 5. 그림자 캡처용 Orthographic 카메라 (바닥 중심에서 위(+Y)를 바라봄)
+    this.shadowCamera = new THREE.OrthographicCamera(
+      -size / 2,
+      size / 2,
+      size / 2,
+      -size / 2,
+      0,
+      2.0
+    );
+    this.shadowCamera.rotation.x = Math.PI / 2;
+    this.group.add(this.shadowCamera);
+
+    // 6. webgl_shadow_contact 전용 DepthMaterial (darkness 제어)
+    this.depthMaterial = new THREE.MeshDepthMaterial();
+    this.depthMaterial.userData.darkness = { value: darkness };
+    this.depthMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.darkness = this.depthMaterial.userData.darkness;
+      shader.fragmentShader = /* glsl */ `
+        uniform float darkness;
+        ${shader.fragmentShader.replace(
+          'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
+          'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );'
+        )}
+      `;
+    };
+    this.depthMaterial.depthTest = false;
+    this.depthMaterial.depthWrite = false;
+
+    // 7. 수평 / 수직 블러 셰이더 머티리얼
+    this.horizontalBlurMaterial = new THREE.ShaderMaterial(HorizontalBlurShader);
+    this.horizontalBlurMaterial.depthTest = false;
+
+    this.verticalBlurMaterial = new THREE.ShaderMaterial(VerticalBlurShader);
+    this.verticalBlurMaterial.depthTest = false;
+  }
+
+  private blurShadow(renderer: THREE.WebGLRenderer, amount: number) {
+    this.blurPlane.visible = true;
+
+    // 수평 블러
+    this.blurPlane.material = this.horizontalBlurMaterial;
+    this.horizontalBlurMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
+    this.horizontalBlurMaterial.uniforms.h.value = (amount * 1) / 256;
+
+    renderer.setRenderTarget(this.renderTargetBlur);
+    renderer.render(this.blurPlane, this.blurCamera);
+
+    // 수직 블러
+    this.blurPlane.material = this.verticalBlurMaterial;
+    this.verticalBlurMaterial.uniforms.tDiffuse.value = this.renderTargetBlur.texture;
+    this.verticalBlurMaterial.uniforms.v.value = (amount * 1) / 256;
+
+    renderer.setRenderTarget(this.renderTarget);
+    renderer.render(this.blurPlane, this.blurCamera);
+
+    this.blurPlane.visible = false;
+  }
+
+  public render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    modelGroup: THREE.Object3D,
+    jointRings: Record<string, THREE.Mesh>
+  ) {
+    if (!renderer || !scene || !modelGroup) return;
+
+    // 로봇 모델의 실제 월드 바운딩 박스를 계산하여 shadowCamera.far 동적 조절
+    const modelBox = new THREE.Box3().setFromObject(modelGroup);
+    const groupWorldPos = new THREE.Vector3();
+    this.group.getWorldPosition(groupWorldPos);
+    const dynamicHeight = Math.max(0.5, (modelBox.max.y - groupWorldPos.y) * 1.2);
+    if (Math.abs(this.shadowCamera.far - dynamicHeight) > 0.01) {
+      this.shadowCamera.far = dynamicHeight;
+      this.shadowCamera.updateProjectionMatrix();
+    }
+
+    // 배경 및 바닥 메쉬, 조인트 링 임시 숨김 (로봇 본체만 깊이 버퍼에 투영)
+    const initialBackground = scene.background;
+    const initialClearAlpha = renderer.getClearAlpha();
+    const initialClearColor = new THREE.Color();
+    renderer.getClearColor(initialClearColor);
+    const initialShadowAutoUpdate = renderer.shadowMap.autoUpdate;
+
+    scene.background = null;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setClearColor(0x000000, 0);
+
+    this.cubeMesh.visible = false;
+    this.fillPlane.visible = false;
+    this.shadowPlane.visible = false;
+    this.blurPlane.visible = false;
+
+    const hiddenRings: THREE.Mesh[] = [];
+    for (const key in jointRings) {
+      if (jointRings[key] && jointRings[key].visible) {
+        jointRings[key].visible = false;
+        hiddenRings.push(jointRings[key]);
+      }
+    }
+
+    // 모델 월드 행렬 업데이트 보장
+    scene.updateMatrixWorld(true);
+
+    scene.overrideMaterial = this.depthMaterial;
+
+    const prevTarget = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.renderTarget);
+    renderer.clear();
+    renderer.render(scene, this.shadowCamera);
+
+    scene.overrideMaterial = null;
+
+    // 2단계 가우시안 블러 적용
+    if (this.blurAmount > 0) {
+      this.blurShadow(renderer, this.blurAmount);
+      this.blurShadow(renderer, this.blurAmount * 0.4);
+    }
+
+    // 원상 복구
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(initialClearColor, initialClearAlpha);
+    scene.background = initialBackground;
+    renderer.shadowMap.autoUpdate = initialShadowAutoUpdate;
+
+    this.cubeMesh.visible = false; // 충돌체는 항상 비가시
+    this.fillPlane.visible = true;
+    this.shadowPlane.visible = true;
+    for (let i = 0; i < hiddenRings.length; i++) {
+      hiddenRings[i].visible = true;
+    }
+  }
+
+  public dispose() {
+    this.renderTarget.dispose();
+    this.renderTargetBlur.dispose();
+    this.depthMaterial.dispose();
+    this.horizontalBlurMaterial.dispose();
+    this.verticalBlurMaterial.dispose();
+    this.cubeMesh.geometry.dispose();
+    if (Array.isArray(this.cubeMesh.material)) {
+      this.cubeMesh.material.forEach(m => m.dispose());
+    } else {
+      this.cubeMesh.material.dispose();
+    }
+    this.fillPlane.geometry.dispose();
+    if (Array.isArray(this.fillPlane.material)) {
+      this.fillPlane.material.forEach(m => m.dispose());
+    } else {
+      this.fillPlane.material.dispose();
+    }
+    if (this.shadowPlane.geometry && this.shadowPlane.geometry !== this.fillPlane.geometry) {
+      this.shadowPlane.geometry.dispose();
+    }
+    if (Array.isArray(this.shadowPlane.material)) {
+      this.shadowPlane.material.forEach(m => m.dispose());
+    } else {
+      this.shadowPlane.material.dispose();
+    }
+    this.blurPlane.geometry.dispose();
+    if (this.group.parent) {
+      this.group.parent.remove(this.group);
+    }
+  }
+}
+
 class ThreeEngine {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000);
@@ -840,6 +1108,9 @@ class ThreeEngine {
 
   dynamicHoses: HighPerfDynamicHose[] = [];
   currentModelRoot: THREE.Object3D | null = null;
+  contactShadowFloor: ContactShadowFloor | null = null;
+  contactShadowTargetJoint: THREE.Object3D | null = null;
+  private _tempFloorPos = new THREE.Vector3();
 
   selectableNodeNames: string[] = [];
   selectedMesh: THREE.Object3D | null = null;
@@ -1146,6 +1417,9 @@ class ThreeEngine {
     this.viewerComposer?.dispose();
     this.viewerOutlineEffect?.dispose();
     this.viewerGlitchEffect?.dispose();
+    this.contactShadowFloor?.dispose();
+    this.contactShadowFloor = null;
+    this.contactShadowTargetJoint = null;
     handEngine.dispose();
   }
 
@@ -1666,6 +1940,8 @@ class ThreeEngine {
       if (!isRoot && node.name && node.name.endsWith('_joint')) return;
       // 동적 호스 메쉬 제외
       if (!isRoot && node.name && node.name.endsWith('_mesh')) return;
+      // 바닥(base_plate) 메쉬는 전용 'base_plate' 콜라이더로 별도 관리하므로 제외
+      if (!isRoot && node.name && node.name.startsWith('base_plate')) return;
 
       if ((node as THREE.Mesh).isMesh) {
         const m = node as THREE.Mesh;
@@ -1739,6 +2015,15 @@ class ThreeEngine {
       this.partColliders[jointId] = new PartCollisionCollider(jointId, jointObj, meshes);
     }
 
+    // [바닥 충돌 판정] Contact Shadow Cube 바닥('base_plate')을 독립 충돌 파츠로 등록
+    if (this.contactShadowFloor && this.contactShadowFloor.cubeMesh) {
+      this.partColliders['base_plate'] = new PartCollisionCollider(
+        'base_plate',
+        this.contactShadowFloor.group,
+        [this.contactShadowFloor.cubeMesh]
+      );
+    }
+
     const ignoreAdjacent = colConf.ignoreAdjacentPairs !== false;
     const configuredPairs = colConf.pairs && colConf.pairs.length > 0
       ? colConf.pairs
@@ -1747,11 +2032,17 @@ class ThreeEngine {
     const pairSet = new Set<string>();
     const rawPairs: [string, string][] = [];
 
+    const normalizeColliderId = (raw: string) => {
+      if (raw === 'base_plate') return 'base_plate';
+      return raw.endsWith('_joint') ? raw : `${raw}_joint`;
+    };
+
     const tryAddPair = (aRaw: string, bRaw: string) => {
-      const a = aRaw.endsWith('_joint') ? aRaw : `${aRaw}_joint`;
-      const b = bRaw.endsWith('_joint') ? bRaw : `${bRaw}_joint`;
+      const a = normalizeColliderId(aRaw);
+      const b = normalizeColliderId(bRaw);
       if (a === b || !this.partColliders[a] || !this.partColliders[b]) return;
-      if (ignoreAdjacent && this.isAdjacentJointPair(a, b)) return;
+      // base_plate는 바닥면이므로 인접 관절 제외 규칙과 무관하게 모든 관절과 충돌 검사
+      if (a !== 'base_plate' && b !== 'base_plate' && ignoreAdjacent && this.isAdjacentJointPair(a, b)) return;
       const canon = a < b ? `${a}|${b}` : `${b}|${a}`;
       if (pairSet.has(canon)) return;
       pairSet.add(canon);
@@ -1760,6 +2051,13 @@ class ThreeEngine {
 
     for (const [a, b] of configuredPairs) {
       tryAddPair(a, b);
+    }
+
+    // 모든 가동 관절 ↔ base_plate 충돌 쌍 자동 등록
+    if (this.partColliders['base_plate']) {
+      for (const jDef of this.JOINT_CONFIG) {
+        tryAddPair(jDef.id, 'base_plate');
+      }
     }
 
     // 설정에 누락된 비인접 관절 쌍이 있으면 씬 계층에서 자동 보완
@@ -1772,13 +2070,13 @@ class ThreeEngine {
 
     this.activeCollisionPairs = rawPairs;
 
-    // 초기 기본 자세(0°)에서 이미 미세하게 겹쳐 있는 비인접 삼각형만 마스킹
+    // 초기 기본 자세(0°)에서 이미 미세하게 겹쳐 있는 삼각형만 마스킹
     if (colConf.autoMaskHingeSeam !== false) {
       this.calibrateRestHingeMasks(model);
     }
 
     const summary = colliderIds.map(id => `${id}(${this.partColliders[id].triangleCount} tris)`).join(', ');
-    console.info(`[CollisionEngine] Ready: ${summary} | Active non-adjacent pairs: ${this.activeCollisionPairs.length}`);
+    console.info(`[CollisionEngine] Ready: ${summary} | Active collision pairs: ${this.activeCollisionPairs.length}`);
   }
 
   /**
@@ -2226,11 +2524,26 @@ class ThreeEngine {
     return results;
   }
 
-  createBaseGradient(parentObj: THREE.Object3D, config: any) {
+  createBaseContactShadow(parentObj: THREE.Object3D, config: any) {
+    if (this.contactShadowFloor) {
+      this.contactShadowFloor.dispose();
+      this.contactShadowFloor = null;
+      this.contactShadowTargetJoint = null;
+    }
+    this.contactShadowTargetJoint = null;
     if (!config || !config.enabled) return;
-    if (VIEWER_CONFIG.visuals.debug) { const geo = new THREE.CircleGeometry(config.radius, 32); const mat = new THREE.MeshBasicMaterial({ color: 0xff0000, wireframe: true, side: THREE.DoubleSide }); const mesh = new THREE.Mesh(geo, mat); mesh.rotation.x = -Math.PI / 2; parentObj.add(mesh); return; }
-    const vertexShader = `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`; const fragmentShader = `uniform vec4 colorInner; uniform vec4 colorOuter; varying vec2 vUv; void main() { float dist = distance(vUv, vec2(0.5)); float t = smoothstep(0.0, 0.5, dist); gl_FragColor = mix(colorInner, colorOuter, t); }`;
-    const geometry = new THREE.PlaneGeometry(config.radius * 2, config.radius * 2); const material = new THREE.ShaderMaterial({ uniforms: { colorInner: { value: new THREE.Vector4(...config.color_inner) }, colorOuter: { value: new THREE.Vector4(...config.color_outer) } }, vertexShader, fragmentShader, transparent: true, depthWrite: false, side: THREE.DoubleSide }); const mesh = new THREE.Mesh(geometry, material); mesh.rotation.x = -Math.PI / 2; parentObj.add(mesh);
+
+    this.contactShadowFloor = new ContactShadowFloor(config);
+    this.contactShadowTargetJoint = parentObj;
+
+    // 부모 노드의 축소 스케일 왜곡을 차단하기 위해 scene 직속에 독립 배치 (스케일 1.0 유지)
+    this.scene.add(this.contactShadowFloor.group);
+
+    // 초기 위치를 targetJoint의 월드 좌표로 설정
+    parentObj.updateWorldMatrix(true, false);
+    parentObj.getWorldPosition(this._tempFloorPos);
+    this.contactShadowFloor.group.position.copy(this._tempFloorPos);
+    this.contactShadowFloor.group.updateMatrixWorld(true);
   }
 
   createJointRing(parentObj: THREE.Object3D, jointId: string, visualConfig: any) {
@@ -2288,7 +2601,7 @@ class ThreeEngine {
         if (visuals.base_plate && visuals.base_plate.enabled) {
           let targetObj: THREE.Object3D = model; const pConf = visuals.base_plate;
           if (pConf.target) { const found = model.getObjectByName(pConf.target); if (found) targetObj = found; }
-          this.createBaseGradient(targetObj, pConf);
+          this.createBaseContactShadow(targetObj, pConf);
         }
         this.JOINT_CONFIG.forEach(jointDef => {
           const foundObj = model.getObjectByName(jointDef.id);
@@ -2301,6 +2614,7 @@ class ThreeEngine {
         });
         model.traverse((m: any) => {
           if (m.isMesh) {
+            if (m.name && m.name.startsWith('base_plate')) return;
             if (m.material) m.material = m.material.clone();
             if (m.geometry.type === 'TorusGeometry' || m.material.type === 'ShaderMaterial' || m.material.wireframe) {
               m.castShadow = false;
@@ -2437,6 +2751,18 @@ class ThreeEngine {
       this.updateJointAnimations();
       this.updateDynamicHoses();
       this.updateSelectionFades(delta);
+
+      if (this.contactShadowFloor && this.renderer) {
+        if (this.contactShadowTargetJoint) {
+          this.contactShadowTargetJoint.updateWorldMatrix(true, false);
+          // 위치: base_joint 월드 위치 추종
+          this.contactShadowTargetJoint.getWorldPosition(this._tempFloorPos);
+          this.contactShadowFloor.group.position.copy(this._tempFloorPos);
+          // 회전: modelGroup Quaternion만 추종 (관절 움직임 무관, 사용자 드래그 기울기만 반영)
+          this.contactShadowFloor.group.quaternion.copy(this.modelGroup.quaternion);
+        }
+        this.contactShadowFloor.render(this.renderer, this.scene, this.modelGroup, this.jointRings);
+      }
     }
 
     if (isMenu) {
@@ -3162,6 +3488,11 @@ class ThreeEngine {
     }
     this.dynamicHoses.forEach(h => h.dispose());
     this.dynamicHoses = [];
+    if (this.contactShadowFloor) {
+      this.contactShadowFloor.dispose();
+      this.contactShadowFloor = null;
+      this.contactShadowTargetJoint = null;
+    }
     Object.values(this.partColliders).forEach(c => c.dispose());
     this.partColliders = {};
     this.activeCollisionPairs = [];

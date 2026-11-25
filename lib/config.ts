@@ -141,6 +141,17 @@ export interface MenuOutlineConfig {
   xRay?: boolean;
 }
 
+export interface BasePlateConfig {
+  enabled: boolean;
+  target: string;
+  radius: number;
+  shadow_blur: number;
+  shadow_darkness: number;
+  shadow_opacity: number;
+  plane_color: string;
+  plane_opacity: number;
+}
+
 export interface JointTelemetry {
   id: string;
   label: string;
@@ -240,7 +251,16 @@ export const VIEWER_CONFIG = {
   title: 'ROBOT GALLERY',
   visuals: {
     debug: false,
-    base_plate: { enabled: true, target: "base_joint", radius: 1.0, color_inner: [0, 0, 0, 0.5], color_outer:[0, 0, 0, 0] },
+    base_plate: {
+      enabled: true,
+      target: "base_joint",
+      radius: 2.5,
+      shadow_blur: 0.5,
+      shadow_darkness: 1,
+      shadow_opacity: 1,
+      plane_color: "#ffffff",
+      plane_opacity: 1
+    } as BasePlateConfig,
     joint_rings: { enabled: true, color: "#00ad1d", radius: 0.35, tube: 0.02, opacity: 1.0 },
     cables: { ...DEFAULT_CABLES_CONFIG },
     collision: { ...DEFAULT_COLLISION_CONFIG },

@@ -947,11 +947,12 @@ class ContactShadowFloor {
   ) {
     if (!renderer || !scene || !modelGroup) return;
 
-    // 로봇 모델의 실제 월드 바운딩 박스를 계산하여 shadowCamera.far 동적 조절
+    // 로봇 모델의 실제 월드 바운딩 박스를 계산하여 shadowCamera.far 동적 조절 (줌 스케일 및 회전 기울기 보정)
+    const scaleY = Math.max(0.001, this.group.scale.y);
     const modelBox = new THREE.Box3().setFromObject(modelGroup);
-    const groupWorldPos = new THREE.Vector3();
-    this.group.getWorldPosition(groupWorldPos);
-    const dynamicHeight = Math.max(0.5, (modelBox.max.y - groupWorldPos.y) * 1.2);
+    const modelSize = new THREE.Vector3();
+    modelBox.getSize(modelSize);
+    const dynamicHeight = Math.max(0.5, (modelSize.length() * 1.2) / scaleY);
     if (Math.abs(this.shadowCamera.far - dynamicHeight) > 0.01) {
       this.shadowCamera.far = dynamicHeight;
       this.shadowCamera.updateProjectionMatrix();
@@ -2741,7 +2742,9 @@ class ThreeEngine {
       if (this.mixer) this.mixer.update(delta);
 
       this.currentZoomPercent += (state.targetZoomPercent - this.currentZoomPercent) * 0.05;
-      if (this.modelGroup.children.length > 0) this.modelGroup.scale.setScalar(this.currentZoomPercent / 100);
+      const zoomScale = Math.max(0.1, this.currentZoomPercent / 100);
+      this.targetCamPos.set(0, 0.5 / zoomScale, 1.5 / zoomScale);
+      if (this.modelGroup.children.length > 0) this.modelGroup.scale.setScalar(1);
       this._tempTargetModelPos.set(state.targetPositionX, state.targetPositionY, 0);
       this.modelGroup.position.lerp(this._tempTargetModelPos, 0.05);
       this.modelGroup.rotation.x += (state.targetRotationX - this.modelGroup.rotation.x) * 0.05;

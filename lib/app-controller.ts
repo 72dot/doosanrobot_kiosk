@@ -127,14 +127,20 @@ export class AppController {
         const state = useViewerStore.getState();
         if (state.appState === 'MENU') {
             threeEngine.menuGroup.visible = true;
+            if (threeEngine.menuFloor) threeEngine.menuFloor.group.visible = VIEWER_CONFIG.visuals.menu_floor?.enabled !== false;
             threeEngine.modelGroup.visible = false;
             threeEngine.targetFOV = 80;
             threeEngine.targetCamPos.set(0, 0, 0);
+            if (!threeEngine.isIntroAnimating) {
+                threeEngine.camera.up.set(0, 0, -1);
+            }
         } else {
             threeEngine.menuGroup.visible = false;
+            if (threeEngine.menuFloor) threeEngine.menuFloor.group.visible = false;
             threeEngine.modelGroup.visible = true;
             threeEngine.targetFOV = 45;
             threeEngine.targetCamPos.set(0, 0.5, 1.5);
+            threeEngine.camera.up.set(0, 1, 0);
         }
     }
 
@@ -155,7 +161,7 @@ export class AppController {
         threeEngine.resetMenuCardVisuals();
 
         // 메뉴 갤러리가 비어있거나 카드 개수가 다르면 새로 로드하고, 정상이면 캐시된 갤러리 즉시 재사용
-        if (threeEngine.menuGroup.children.length === 0 || (threeEngine.CATALOG_DATA.length > 0 && threeEngine.menuGroup.children.length !== threeEngine.CATALOG_DATA.length)) {
+        if (threeEngine.helixGroup.children.length === 0 || (threeEngine.CATALOG_DATA.length > 0 && threeEngine.helixGroup.children.length !== threeEngine.CATALOG_DATA.length)) {
             state.setLoadingPercent(0);
             await this.runLoadingStep("Robots", 100, async (cb) => { await threeEngine.loadCatalogData(cb); }, () => `${threeEngine.CATALOG_DATA.length} OK`);
         } else {
@@ -169,12 +175,12 @@ export class AppController {
         state.setAppState('MENU'); this.applyUIState();
 
         const Y_STEP = -0.7; const THETA_STEP = 0.6;
-        threeEngine.menuGroup.position.y = -(threeEngine.targetScrollIndex * Y_STEP);
-        threeEngine.menuGroup.rotation.y = -(threeEngine.targetScrollIndex * THETA_STEP);
+        threeEngine.helixGroup.position.y = -(threeEngine.targetScrollIndex * Y_STEP);
+        threeEngine.helixGroup.rotation.y = -(threeEngine.targetScrollIndex * THETA_STEP);
 
         // 이전에 선택되어 뷰어로 넘어갔던 카드 메쉬를 메뉴 갤러리의 원래 위치로 복귀
         if (threeEngine.transitionData.meshId) {
-            let foundMesh = threeEngine.menuGroup.children.find(m => m.userData.id === threeEngine.transitionData.meshId);
+            let foundMesh = threeEngine.helixGroup.children.find(m => m.userData.id === threeEngine.transitionData.meshId);
             if (foundMesh) {
                 threeEngine.transitionData.isActive = true;
                 threeEngine.transitionData.mode = 'toMenu';
@@ -187,8 +193,10 @@ export class AppController {
                 }
                 threeEngine.transitionData.targetLocalScale.set(1, 1, 1);
                 threeEngine.scene.attach(foundMesh);
-                foundMesh.position.set(0, 0, -2.5);
-                foundMesh.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+                foundMesh.position.set(0, -2.5, 0);
+                foundMesh.quaternion
+                    .setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+                    .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI * 0.999));
                 foundMesh.scale.set(4, 4, 4);
                 foundMesh.traverse((child: any) => {
                     if (child.isMesh) {
@@ -199,7 +207,7 @@ export class AppController {
                         });
                     }
                 });
-                threeEngine.menuGroup.traverse((child: any) => {
+                threeEngine.helixGroup.traverse((child: any) => {
                     if (child.isMesh) {
                         const materials = Array.isArray(child.material) ? child.material : [child.material];
                         materials.forEach((m: any) => {
@@ -208,7 +216,7 @@ export class AppController {
                         });
                     }
                 });
-                threeEngine.transitionData.startWorldPos.set(0, 0, -2.5);
+                threeEngine.transitionData.startWorldPos.set(0, -2.5, 0);
                 threeEngine.transitionData.startWorldRot.copy(foundMesh.quaternion);
                 threeEngine.transitionData.startWorldScale.set(4, 4, 4);
             }

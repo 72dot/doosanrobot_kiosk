@@ -26,7 +26,8 @@ import {
   CableItemConfig,
   JointConfigItem,
   JointConstraintRule,
-  JointTelemetry
+  JointTelemetry,
+  MenuFloorConfig
 } from './config';
 import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
 import { useViewerStore } from '../store/useViewerStore';
@@ -1047,6 +1048,231 @@ class ContactShadowFloor {
   }
 }
 
+class MenuContactShadowFloor {
+  public group = new THREE.Group();
+  public fillPlane: THREE.Mesh;
+  public shadowPlane: THREE.Mesh;
+  private blurPlane: THREE.Mesh;
+  private blurCamera: THREE.OrthographicCamera;
+  private shadowCamera: THREE.OrthographicCamera;
+  private renderTarget: THREE.WebGLRenderTarget;
+  private renderTargetBlur: THREE.WebGLRenderTarget;
+  private depthMaterial: THREE.MeshDepthMaterial;
+  private horizontalBlurMaterial: THREE.ShaderMaterial;
+  private verticalBlurMaterial: THREE.ShaderMaterial;
+
+  private blurAmount: number;
+  private shadowOpacity: number;
+  private shadowPlaneMat: THREE.MeshBasicMaterial;
+  private fillPlaneMat: THREE.MeshBasicMaterial;
+
+  constructor(config: MenuFloorConfig) {
+    const floorY = Number(config.floorY ?? -9.0);
+    const floorSize = Number(config.floorSize ?? 150);
+    const shadowWidth = Number(config.shadowWidth ?? 12.0);
+    const shadowDepth = Number(config.shadowDepth ?? 22.0);
+    const shadowCenterZ = Number(config.shadowCenterZ ?? 1.0);
+    const shadowFar = Number(config.shadowFar ?? 10.0);
+    const RT_SIZE = Number(config.rtSize ?? 1024);
+
+    this.blurAmount = Number(config.shadow_blur ?? 2.8);
+    const darkness = Number(config.shadow_darkness ?? 0.75);
+    this.shadowOpacity = Number(config.shadow_opacity ?? 0.35);
+    const planeColor = config.plane_color || '#ffffff';
+    const planeOpacity = Number(config.plane_opacity ?? 1.0);
+
+    this.group.position.set(0, floorY, 0);
+
+    this.renderTarget = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
+    this.renderTarget.texture.generateMipmaps = false;
+
+    this.renderTargetBlur = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
+    this.renderTargetBlur.texture.generateMipmaps = false;
+
+    // 1. 화면 전체를 덮는 대형 배경 바닥면 (CSS --color3와 동일 색상, toneMapped: false로 경계 없이 일체화)
+    const fillGeo = new THREE.PlaneGeometry(floorSize, floorSize).rotateX(Math.PI / 2);
+    this.fillPlaneMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(planeColor),
+      opacity: planeOpacity,
+      transparent: planeOpacity < 1.0,
+      depthWrite: planeOpacity >= 1.0,
+      toneMapped: false,
+      side: THREE.FrontSide
+    });
+    this.fillPlane = new THREE.Mesh(fillGeo, this.fillPlaneMat);
+    this.fillPlane.name = 'menu_floor_fill';
+    this.fillPlane.rotateX(Math.PI); // +Y 윗면이 FrontSide가 되도록 회전
+    this.fillPlane.renderOrder = 0;
+    this.fillPlane.castShadow = false;
+    this.fillPlane.receiveShadow = false;
+    this.group.add(this.fillPlane);
+
+    // 2. Contact Shadow 텍스처 수용 평면 (유리판 나선 핵심 영역에 타이트 매핑 + 외곽 Smooth Edge Fade)
+    const shadowGeo = new THREE.PlaneGeometry(shadowWidth, shadowDepth).rotateX(Math.PI / 2);
+    this.shadowPlaneMat = new THREE.MeshBasicMaterial({
+      map: this.renderTarget.texture,
+      opacity: this.shadowOpacity,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      side: THREE.FrontSide
+    });
+    this.shadowPlaneMat.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float edgeX = smoothstep(0.0, 0.08, vMapUv.x) * smoothstep(1.0, 0.92, vMapUv.x);
+        float edgeY = smoothstep(0.0, 0.08, vMapUv.y) * smoothstep(1.0, 0.92, vMapUv.y);
+        diffuseColor.a *= edgeX * edgeY;`
+      );
+    };
+    this.shadowPlane = new THREE.Mesh(shadowGeo, this.shadowPlaneMat);
+    this.shadowPlane.name = 'menu_floor_shadow';
+    this.shadowPlane.position.set(0, 0.002, shadowCenterZ);
+    this.shadowPlane.scale.y = -1;
+    this.shadowPlane.renderOrder = 1;
+    this.shadowPlane.castShadow = false;
+    this.shadowPlane.receiveShadow = false;
+    this.group.add(this.shadowPlane);
+
+    // 3. 가우시안 블러용 단위 쿼드 및 카메라
+    this.blurPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1));
+    this.blurPlane.visible = false;
+
+    this.blurCamera = new THREE.OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1);
+    this.blurCamera.position.set(0, 0, 0.5);
+    this.blurCamera.lookAt(0, 0, 0);
+
+    // 4. 바닥에서 위(+Y)를 올려다보는 Orthographic 그림자 카메라
+    this.shadowCamera = new THREE.OrthographicCamera(
+      -shadowWidth / 2,
+      shadowWidth / 2,
+      shadowDepth / 2,
+      -shadowDepth / 2,
+      0,
+      shadowFar
+    );
+    this.shadowCamera.position.set(0, 0, shadowCenterZ);
+    this.shadowCamera.rotation.x = Math.PI / 2;
+    this.group.add(this.shadowCamera);
+
+    // 5. DepthMaterial (바닥과의 거리 차이에 따라 은은한 감쇠 적용)
+    this.depthMaterial = new THREE.MeshDepthMaterial();
+    this.depthMaterial.userData.darkness = { value: darkness };
+    this.depthMaterial.onBeforeCompile = (shader) => {
+      shader.uniforms.darkness = this.depthMaterial.userData.darkness;
+      shader.fragmentShader = /* glsl */ `
+        uniform float darkness;
+        ${shader.fragmentShader.replace(
+          'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
+          'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );'
+        )}
+      `;
+    };
+    this.depthMaterial.depthTest = false;
+    this.depthMaterial.depthWrite = false;
+
+    this.horizontalBlurMaterial = new THREE.ShaderMaterial(HorizontalBlurShader);
+    this.horizontalBlurMaterial.depthTest = false;
+
+    this.verticalBlurMaterial = new THREE.ShaderMaterial(VerticalBlurShader);
+    this.verticalBlurMaterial.depthTest = false;
+  }
+
+  public setFloorColor(hex: string) {
+    this.fillPlaneMat.color.set(hex);
+  }
+
+  public setFade(factor: number) {
+    const clamped = Math.max(0, Math.min(1, factor));
+    this.shadowPlaneMat.opacity = this.shadowOpacity * clamped;
+  }
+
+  private blurShadow(renderer: THREE.WebGLRenderer, amount: number) {
+    this.blurPlane.visible = true;
+
+    this.blurPlane.material = this.horizontalBlurMaterial;
+    this.horizontalBlurMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
+    this.horizontalBlurMaterial.uniforms.h.value = (amount * 1) / 256;
+
+    renderer.setRenderTarget(this.renderTargetBlur);
+    renderer.render(this.blurPlane, this.blurCamera);
+
+    this.blurPlane.material = this.verticalBlurMaterial;
+    this.verticalBlurMaterial.uniforms.tDiffuse.value = this.renderTargetBlur.texture;
+    this.verticalBlurMaterial.uniforms.v.value = (amount * 1) / 256;
+
+    renderer.setRenderTarget(this.renderTarget);
+    renderer.render(this.blurPlane, this.blurCamera);
+
+    this.blurPlane.visible = false;
+  }
+
+  public render(
+    renderer: THREE.WebGLRenderer,
+    scene: THREE.Scene,
+    modelGroup: THREE.Object3D
+  ) {
+    if (!renderer || !scene) return;
+
+    const initialBackground = scene.background;
+    const initialClearAlpha = renderer.getClearAlpha();
+    const initialClearColor = new THREE.Color();
+    renderer.getClearColor(initialClearColor);
+    const initialShadowAutoUpdate = renderer.shadowMap.autoUpdate;
+
+    scene.background = null;
+    renderer.shadowMap.autoUpdate = false;
+    renderer.setClearColor(0x000000, 0);
+
+    this.fillPlane.visible = false;
+    this.shadowPlane.visible = false;
+    this.blurPlane.visible = false;
+    const prevModelVisible = modelGroup.visible;
+    modelGroup.visible = false;
+
+    scene.updateMatrixWorld(true);
+    scene.overrideMaterial = this.depthMaterial;
+
+    const prevTarget = renderer.getRenderTarget();
+    renderer.setRenderTarget(this.renderTarget);
+    renderer.clear();
+    renderer.render(scene, this.shadowCamera);
+
+    scene.overrideMaterial = null;
+
+    if (this.blurAmount > 0) {
+      this.blurShadow(renderer, this.blurAmount);
+      this.blurShadow(renderer, this.blurAmount * 0.45);
+    }
+
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(initialClearColor, initialClearAlpha);
+    scene.background = initialBackground;
+    renderer.shadowMap.autoUpdate = initialShadowAutoUpdate;
+
+    this.fillPlane.visible = true;
+    this.shadowPlane.visible = true;
+    modelGroup.visible = prevModelVisible;
+  }
+
+  public dispose() {
+    this.renderTarget.dispose();
+    this.renderTargetBlur.dispose();
+    this.depthMaterial.dispose();
+    this.horizontalBlurMaterial.dispose();
+    this.verticalBlurMaterial.dispose();
+    this.fillPlane.geometry.dispose();
+    this.fillPlaneMat.dispose();
+    this.shadowPlane.geometry.dispose();
+    this.shadowPlaneMat.dispose();
+    this.blurPlane.geometry.dispose();
+    if (this.group.parent) {
+      this.group.parent.remove(this.group);
+    }
+  }
+}
+
 class ThreeEngine {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(80, 1, 0.1, 1000);
@@ -1066,6 +1292,7 @@ class ThreeEngine {
   set composer(val: PPComposer) { this.menuComposer = val; }
 
   menuGroup = new THREE.Group();
+  helixGroup = new THREE.Group();
   modelGroup = new THREE.Group();
   viewerLightGroup = new THREE.Group();
   menuLightGroup = new THREE.Group();
@@ -1111,6 +1338,7 @@ class ThreeEngine {
   currentModelRoot: THREE.Object3D | null = null;
   contactShadowFloor: ContactShadowFloor | null = null;
   contactShadowTargetJoint: THREE.Object3D | null = null;
+  menuFloor: MenuContactShadowFloor | null = null;
   private _tempFloorPos = new THREE.Vector3();
 
   selectableNodeNames: string[] = [];
@@ -1132,7 +1360,8 @@ class ThreeEngine {
   isResetSequenceActive = false;
   isFirstMenuLoad = true;
   isIntroAnimating = false;
-  introCameraLookAt = new THREE.Vector3(0, -10, -5);
+  introCameraLookAt = new THREE.Vector3(0, -5, 12);
+  introCameraUp = new THREE.Vector3(0, 0, -1);
 
   targetCamPos = new THREE.Vector3(0, 0, 0);
   targetFOV = 80;
@@ -1163,11 +1392,15 @@ class ThreeEngine {
     if (this.renderer) {
       this.renderer.setClearColor(rawHex, 1.0);
     }
+    if (this.menuFloor) {
+      this.menuFloor.setFloorColor(rawHex);
+    }
   }
 
   constructor() {
     this.scene.background = null;
     this.scene.add(this.modelGroup);
+    this.menuGroup.add(this.helixGroup);
     this.scene.add(this.menuGroup);
     this.scene.add(this.viewerLightGroup);
     this.scene.add(this.menuLightGroup);
@@ -1208,10 +1441,10 @@ class ThreeEngine {
     const menuAmbient = new THREE.AmbientLight(0xffffff, 0.9);
     this.menuLightGroup.add(menuAmbient);
 
-    // 나선형 갤러리 카드 궤적(X: 0 -> +3, Y: 0 -> -3)에 맞춰 앞 카드의 그림자가 뒤 카드 표면에 맺히도록 투영 각도 정밀 정렬
+    // 나선형 갤러리 카드 궤적(X축 -90도 회전 구도, 중심 (0,-5,0), 0번 카드 (0,-2,0))에 맞춰 투영 각도 정밀 정렬
     const menuKeyLight = new THREE.DirectionalLight(0xffffff, 9.5);
-    menuKeyLight.position.set(-3.5, 2.0, -0.6);
-    menuKeyLight.target.position.set(1.8, -0.8, -2.6);
+    menuKeyLight.position.set(-3.5, -0.6, -2.0);
+    menuKeyLight.target.position.set(1.8, -2.6, 0.8);
     menuKeyLight.castShadow = true;
     menuKeyLight.shadow.mapSize.width = 1024;
     menuKeyLight.shadow.mapSize.height = 1024;
@@ -1227,26 +1460,26 @@ class ThreeEngine {
     this.menuLightGroup.add(menuKeyLight.target);
 
     const menuTopRim = new THREE.DirectionalLight(0xffffff, 1.8);
-    menuTopRim.position.set(0, 4.5, -0.5);
-    menuTopRim.target.position.set(0, 0, -2);
+    menuTopRim.position.set(0, -0.5, -4.5);
+    menuTopRim.target.position.set(0, -2.0, 0);
     this.menuLightGroup.add(menuTopRim);
     this.menuLightGroup.add(menuTopRim.target);
 
     const menuRightFill = new THREE.DirectionalLight(0xffffff, 1.0);
-    menuRightFill.position.set(4.0, 1.5, -0.5);
-    menuRightFill.target.position.set(0, 0, -2);
+    menuRightFill.position.set(4.0, -0.5, -1.5);
+    menuRightFill.target.position.set(0, -2.0, 0);
     this.menuLightGroup.add(menuRightFill);
     this.menuLightGroup.add(menuRightFill.target);
 
     const menuLeftFill = new THREE.DirectionalLight(0xffffff, 0.8);
-    menuLeftFill.position.set(-4.0, 1.5, -0.5);
-    menuLeftFill.target.position.set(0, 0, -2);
+    menuLeftFill.position.set(-4.0, -0.5, -1.5);
+    menuLeftFill.target.position.set(0, -2.0, 0);
     this.menuLightGroup.add(menuLeftFill);
     this.menuLightGroup.add(menuLeftFill.target);
 
     const menuBottomUp = new THREE.DirectionalLight(0xffffff, 0.8);
-    menuBottomUp.position.set(0, -3.5, 0.0);
-    menuBottomUp.target.position.set(0, 0, -2);
+    menuBottomUp.position.set(0, 0.0, 3.5);
+    menuBottomUp.target.position.set(0, -2.0, 0);
     this.menuLightGroup.add(menuBottomUp);
     this.menuLightGroup.add(menuBottomUp.target);
 
@@ -1385,6 +1618,11 @@ class ThreeEngine {
     this.syncSelectionConfig();
     this.updateOutlineConfig();
 
+    const menuFloorConf = VIEWER_CONFIG.visuals.menu_floor;
+    if (menuFloorConf && menuFloorConf.enabled !== false) {
+      this.syncMenuFloorConfig({ ...menuFloorConf, plane_color: menuFloorConf.plane_color || rawBgHex });
+    }
+
     window.addEventListener('resize', this.resizeHandler);
     window.addEventListener('keydown', this.keydownHandler);
 
@@ -1421,6 +1659,8 @@ class ThreeEngine {
     this.contactShadowFloor?.dispose();
     this.contactShadowFloor = null;
     this.contactShadowTargetJoint = null;
+    this.menuFloor?.dispose();
+    this.menuFloor = null;
     handEngine.dispose();
   }
 
@@ -1466,6 +1706,18 @@ class ThreeEngine {
     }
   }
 
+  syncMenuFloorConfig(config: MenuFloorConfig) {
+    if (this.menuFloor) {
+      this.menuFloor.dispose();
+      this.menuFloor = null;
+    }
+    if (config && config.enabled !== false) {
+      this.menuFloor = new MenuContactShadowFloor(config);
+      this.menuFloor.group.visible = useViewerStore.getState().appState === 'MENU';
+      this.scene.add(this.menuFloor.group);
+    }
+  }
+
   triggerViewerGlitch(durationSec?: number) {
     if (!this.viewerGlitchEffect) return;
     const glitchConf = (VIEWER_CONFIG.visuals as any).glitch;
@@ -1508,6 +1760,12 @@ class ThreeEngine {
           }
           const vConf = (VIEWER_CONFIG.visuals as any).viewer_outline;
           this.updateOutlineConfig(vConf, (VIEWER_CONFIG.visuals as any).menu_outline);
+
+          const contactShadowConf = s.contact_shadow || s.menu_floor;
+          if (contactShadowConf) {
+            VIEWER_CONFIG.visuals.menu_floor = Object.assign(VIEWER_CONFIG.visuals.menu_floor || {}, contactShadowConf);
+            this.syncMenuFloorConfig(VIEWER_CONFIG.visuals.menu_floor);
+          }
         }
       }
       this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
@@ -1706,15 +1964,21 @@ class ThreeEngine {
       const finalPos = new THREE.Vector3(x, y, z); const dir = new THREE.Vector3(x, 0, z).normalize(); const offsetPos = new THREE.Vector3(x, y, z).add(dir.multiplyScalar(6.0));
       mesh.userData = { isMenuItem: true, menuIndex: index, id: item.id, name: item.name, originalName: item.name, scrambler: new CanvasTextScramble(drawContent, item.name), finalPos: finalPos, offsetPos: offsetPos, finalRot: mesh.rotation.clone() };
       if (this.isFirstMenuLoad) {
+        mesh.visible = false;
         mesh.position.copy(offsetPos);
         glassFaceMat.opacity = 0;
         glassSideMat.opacity = 0;
       } else {
+        mesh.visible = true;
         mesh.position.copy(finalPos);
       }
-      this.menuGroup.add(mesh);
+      this.helixGroup.add(mesh);
     });
-    this.menuGroup.position.set(0, 0, -5.0); this.menuGroup.rotation.set(0, 0, 0);
+    // 메뉴 나선 전체를 X축 기준 시계 방향 90도 회전 (-PI/2) 및 아래쪽 중심 (0, -5, 0) 배치
+    this.menuGroup.position.set(0, -5.0, 0);
+    this.menuGroup.rotation.set(-Math.PI / 2, 0, 0);
+    this.helixGroup.position.set(0, 0, 0);
+    this.helixGroup.rotation.set(0, 0, 0);
     await Promise.all(imagePromises);
   }
 
@@ -2700,9 +2964,18 @@ class ThreeEngine {
     }
 
     if (isMenu) {
+      if (this.menuFloor) {
+        this.menuFloor.group.visible = VIEWER_CONFIG.visuals.menu_floor?.enabled !== false;
+      }
       const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
-      this.menuGroup.rotation.y += (idealRotY - this.menuGroup.rotation.y) * 0.1; this.menuGroup.position.y += (idealPosY - this.menuGroup.position.y) * 0.1;
-      if (this.isIntroAnimating) { this.camera.lookAt(this.introCameraLookAt); } else { this.camera.lookAt(0, this.camera.position.y, -5); }
+      this.helixGroup.rotation.y += (idealRotY - this.helixGroup.rotation.y) * 0.1; this.helixGroup.position.y += (idealPosY - this.helixGroup.position.y) * 0.1;
+      if (this.isIntroAnimating) {
+        this.camera.up.copy(this.introCameraUp);
+        this.camera.lookAt(this.introCameraLookAt);
+      } else {
+        this.camera.up.set(0, 0, -1);
+        this.camera.lookAt(0, -5, this.camera.position.z);
+      }
 
       if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
         if (this.transitionData.isActive && this.transitionData.mesh) {
@@ -2717,7 +2990,7 @@ class ThreeEngine {
           this.menuBokehEffect.focus = defaultFocus;
         } else {
           const activeIdx = Math.round(this.targetScrollIndex);
-          const activeCard = this.menuGroup.children.find(
+          const activeCard = this.helixGroup.children.find(
             c => c.userData.isMenuItem && c.userData.menuIndex === activeIdx
           );
           if (activeCard) {
@@ -2737,7 +3010,15 @@ class ThreeEngine {
       if (!this.transitionData.isActive) {
         this.updateSelectionFades(delta);
       }
+
+      if (this.menuFloor && this.menuFloor.group.visible && this.renderer) {
+        this.menuFloor.render(this.renderer, this.scene, this.modelGroup);
+      }
     } else {
+      if (this.menuFloor) {
+        this.menuFloor.group.visible = false;
+      }
+      this.camera.up.set(0, 1, 0);
       this.camera.lookAt(0, 0, 0);
       if (this.mixer) this.mixer.update(delta);
 
@@ -3037,7 +3318,7 @@ class ThreeEngine {
 
   checkMenuRaycast(normalizedX: number, normalizedY: number) {
     const ndcX = ((1 - normalizedX) * 2) - 1; const ndcY = -(normalizedY * 2) + 1; this.menuRaycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
-    const intersects = this.menuRaycaster.intersectObjects(this.menuGroup.children, false); if (intersects.length > 0) return intersects[0].object; return null;
+    const intersects = this.menuRaycaster.intersectObjects(this.helixGroup.children, false); if (intersects.length > 0) return intersects[0].object; return null;
   }
 
   playMenuIntroAnimation() {
@@ -3049,15 +3330,36 @@ class ThreeEngine {
       this.menuBokehEffect.focus = defaultFocus;
     }
 
-    const startCamPos = new THREE.Vector3(0, 12, 2);
+    // Rear View(Z: -12, Z축 180도 회전 세팅) 시작 -> Top-down View((0,0,0)에서 (0,-5,0) 내려다봄) 전환
+    const startCamPos = new THREE.Vector3(0, -3.5, -12);
     const endCamPos = this.targetCamPos.clone();
-    const startLookAt = new THREE.Vector3(0, -12, -5);
+    const startLookAt = new THREE.Vector3(0, -5, 12);
+    const startUp = new THREE.Vector3(0, -1, 0);
+    const endUp = new THREE.Vector3(0, 0, -1);
     const startZoom = 4.0;
     const endZoom = 1.0;
 
-    this.camera.position.copy(startCamPos); this.introCameraLookAt.copy(startLookAt); this.camera.zoom = startZoom; this.camera.updateProjectionMatrix();
+    this.camera.position.copy(startCamPos);
+    this.introCameraLookAt.copy(startLookAt);
+    this.introCameraUp.copy(startUp);
+    this.camera.up.copy(startUp);
+    this.camera.zoom = startZoom;
+    this.camera.updateProjectionMatrix();
 
-    const items = this.menuGroup.children.filter(c => c.userData.isMenuItem); const totalItems = items.length;
+    if (this.menuFloor) {
+      this.menuFloor.setFade(0);
+      const floorProxy = { f: 0 };
+      gsap.to(floorProxy, {
+        f: 1,
+        duration: 1.6,
+        ease: "power2.out",
+        onUpdate: () => {
+          this.menuFloor?.setFade(floorProxy.f);
+        }
+      });
+    }
+
+    const items = this.helixGroup.children.filter(c => c.userData.isMenuItem); const totalItems = items.length;
     const staggerTime = 0.12; const animDuration = 1.2;
     const startItems = Math.floor(totalItems * (2 / 3)); const cameraStartTime = startItems * staggerTime;
     const cameraDuration = ((totalItems - 1) * staggerTime + animDuration) - cameraStartTime;
@@ -3067,13 +3369,18 @@ class ThreeEngine {
       p: 1, duration: cameraDuration, delay: cameraStartTime, ease: "expo.inOut",
       onUpdate: () => {
         this.camera.position.lerpVectors(startCamPos, endCamPos, camProxy.p);
-        const currentEndLookAt = new THREE.Vector3(0, this.camera.position.y, -5);
+        const currentEndLookAt = new THREE.Vector3(0, -5, this.camera.position.z);
         this.introCameraLookAt.lerpVectors(startLookAt, currentEndLookAt, camProxy.p);
+        this.introCameraUp.lerpVectors(startUp, endUp, camProxy.p).normalize();
+        this.camera.up.copy(this.introCameraUp);
         this.camera.zoom = startZoom + (endZoom - startZoom) * camProxy.p;
         this.camera.updateProjectionMatrix();
       },
       onComplete: () => {
-        this.camera.position.copy(endCamPos); this.camera.zoom = endZoom; this.camera.updateProjectionMatrix();
+        this.camera.position.copy(endCamPos);
+        this.camera.up.copy(endUp);
+        this.camera.zoom = endZoom;
+        this.camera.updateProjectionMatrix();
         this.isIntroAnimating = false; this.isFirstMenuLoad = false;
         this.currentMenuFocusDistance = defaultFocus;
         if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
@@ -3083,13 +3390,17 @@ class ThreeEngine {
     });
 
     items.forEach((item, i) => {
-      let itemProxy = { p: 0 }; const order = (totalItems - 1) - i;
+      let itemProxy = { p: 0 }; const order = i; // 뒤(index 0) -> 앞(index N-1) 순 Helical 등장
+      item.visible = false;
       item.position.copy(item.userData.offsetPos);
       const materials: any[] = Array.isArray((item as THREE.Mesh).material) ? (item as THREE.Mesh).material as any[] : [(item as THREE.Mesh).material];
       materials.forEach((mat: any) => { if (mat) mat.opacity = 0; });
 
       gsap.to(itemProxy, {
         p: 1, duration: animDuration, delay: order * staggerTime, ease: "back.out(1.70158)",
+        onStart: () => {
+          item.visible = true;
+        },
         onUpdate: () => {
           item.position.lerpVectors(item.userData.offsetPos, item.userData.finalPos, itemProxy.p);
           materials.forEach((mat: any) => { if (mat) mat.opacity = itemProxy.p; });
@@ -3243,10 +3554,10 @@ class ThreeEngine {
     if (!this.transitionData.isActive || this.transitionData.mode !== 'autoScroll') return;
     const Y_STEP = -0.7; const THETA_STEP = 0.6;
     const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
-    const distRot = Math.abs(this.menuGroup.rotation.y - idealRotY); const distPos = Math.abs(this.menuGroup.position.y - idealPosY);
+    const distRot = Math.abs(this.helixGroup.rotation.y - idealRotY); const distPos = Math.abs(this.helixGroup.position.y - idealPosY);
 
     if (distRot < 0.01 && distPos < 0.01) {
-      this.menuGroup.rotation.y = idealRotY; this.menuGroup.position.y = idealPosY; this.transitionData.mode = 'toViewer'; this.scene.attach(this.transitionData.mesh);
+      this.helixGroup.rotation.y = idealRotY; this.helixGroup.position.y = idealPosY; this.transitionData.mode = 'toViewer'; this.scene.attach(this.transitionData.mesh);
       this.transitionData.startWorldPos.copy(this.transitionData.mesh.position); this.transitionData.startWorldRot.copy(this.transitionData.mesh.quaternion); this.transitionData.startWorldScale.copy(this.transitionData.mesh.scale);
       this.animateTransitionToViewer();
     } else { requestAnimationFrame(this.waitForScrollAndPop.bind(this)); }
@@ -3257,8 +3568,11 @@ class ThreeEngine {
     this.updateMenuHoverEffect(null);
     this.selectionFades.clear();
 
-    const targetPos = new THREE.Vector3(0, 0, -2.5);
-    const targetQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+    const targetPos = new THREE.Vector3(0, -2.5, 0);
+    // X축 -90도 구도 유지 + 카드 로컬 Y축 시계 방향 180도 회전하며 날아오는 연출
+    const targetQuat = new THREE.Quaternion()
+      .setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2)
+      .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -Math.PI * 0.999));
     const targetScale = new THREE.Vector3(4, 4, 4);
 
     const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
@@ -3289,7 +3603,7 @@ class ThreeEngine {
             materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; });
           }
         });
-        this.menuGroup.traverse((child: any) => {
+        this.helixGroup.traverse((child: any) => {
           if (child.isMesh) {
             const materials = Array.isArray(child.material) ? child.material : [child.material];
             materials.forEach((m: any) => { m.emissive.set(0xffffff); m.emissiveIntensity = flashFactor * 20; });
@@ -3315,15 +3629,15 @@ class ThreeEngine {
     tempObj.position.copy(this.transitionData.targetLocalPos);
     tempObj.rotation.copy(this.transitionData.targetLocalRot);
     tempObj.scale.copy(this.transitionData.targetLocalScale);
-    this.menuGroup.add(tempObj);
-    this.menuGroup.updateMatrixWorld(true);
+    this.helixGroup.add(tempObj);
+    this.helixGroup.updateMatrixWorld(true);
     const targetWorldPos = new THREE.Vector3();
     tempObj.getWorldPosition(targetWorldPos);
     const targetWorldQuat = new THREE.Quaternion();
     tempObj.getWorldQuaternion(targetWorldQuat);
     const targetWorldScale = new THREE.Vector3();
     tempObj.getWorldScale(targetWorldScale);
-    this.menuGroup.remove(tempObj);
+    this.helixGroup.remove(tempObj);
 
     const dofConf = (VIEWER_CONFIG.visuals as any).menu_dof || {};
     const baseAperture = Number(dofConf.aperture ?? 0.003);
@@ -3360,7 +3674,7 @@ class ThreeEngine {
             });
           }
         });
-        this.menuGroup.traverse((child: any) => {
+        this.helixGroup.traverse((child: any) => {
           if (child.isMesh) {
             const materials = Array.isArray(child.material) ? child.material : [child.material];
             materials.forEach((m: any) => {
@@ -3381,7 +3695,7 @@ class ThreeEngine {
           this.menuBokehEffect.maxblur = baseMaxblur;
         }
         if (this.transitionData.mesh) {
-          this.menuGroup.attach(this.transitionData.mesh);
+          this.helixGroup.attach(this.transitionData.mesh);
           this.transitionData.mesh.position.copy(this.transitionData.targetLocalPos);
           this.transitionData.mesh.rotation.copy(this.transitionData.targetLocalRot);
           this.transitionData.mesh.scale.copy(this.transitionData.targetLocalScale);
@@ -3396,8 +3710,8 @@ class ThreeEngine {
   restoreTransitionCard() {
     if (this.transitionData.mesh) {
       const mesh = this.transitionData.mesh;
-      if (mesh.parent !== this.menuGroup) {
-        this.menuGroup.attach(mesh);
+      if (mesh.parent !== this.helixGroup) {
+        this.helixGroup.attach(mesh);
       }
       if (mesh.userData && mesh.userData.finalPos) {
         mesh.position.copy(mesh.userData.finalPos);
@@ -3441,11 +3755,12 @@ class ThreeEngine {
       this.menuBokehEffect.focus = defaultFocus;
       this.currentMenuFocusDistance = defaultFocus;
     }
-    if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.menuGroup) {
+    if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.helixGroup) {
       this.restoreTransitionCard();
     }
-    this.menuGroup.traverse((child: any) => {
+    this.helixGroup.traverse((child: any) => {
       if (child.isMesh && child.userData && child.userData.isMenuItem) {
+        child.visible = true;
         if (child.userData.finalPos) {
           child.position.copy(child.userData.finalPos);
           if (child.userData.finalRot) {

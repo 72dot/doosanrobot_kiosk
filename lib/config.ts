@@ -152,6 +152,22 @@ export interface BasePlateConfig {
   plane_opacity: number;
 }
 
+export interface MenuFloorConfig {
+  enabled: boolean;
+  floorY: number;
+  floorSize: number;
+  shadowWidth: number;
+  shadowDepth: number;
+  shadowCenterZ: number;
+  shadowFar: number;
+  rtSize: number;
+  shadow_blur: number;
+  shadow_darkness: number;
+  shadow_opacity: number;
+  plane_color: string;
+  plane_opacity: number;
+}
+
 export interface JointTelemetry {
   id: string;
   label: string;
@@ -211,19 +227,19 @@ export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
 
 export const DEFAULT_MENU_GLASS_CONFIG: MenuGlassConfig = {
   face: {
-    roughness: 0.04,
+    roughness: 0.2,
     metalness: 0.0,
     transmission: 0.86,
     thickness: 0.15,
     ior: 1.52,
     dispersion: 2.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    specularIntensity: 1.0,
+    clearcoatRoughness: 0.1,
+    specularIntensity: 0.0,
     specularColor: '#ffffff',
     attenuationColor: '#edf7f6',
     attenuationDistance: 0.8,
-    envMapIntensity: 1.2
+    envMapIntensity: 0.0
   },
   side: {
     roughness: 0.08,
@@ -292,6 +308,21 @@ export const VIEWER_CONFIG = {
       transition_aperture: 0.025,
       transition_maxblur: 0.015
     },
+    menu_floor: {
+      enabled: true,
+      floorY: -9.0,
+      floorSize: 150,
+      shadowWidth: 12.0,
+      shadowDepth: 22.0,
+      shadowCenterZ: 1.0,
+      shadowFar: 10.0,
+      rtSize: 1024,
+      shadow_blur: 2.8,
+      shadow_darkness: 0.75,
+      shadow_opacity: 0.35,
+      plane_color: '#ffffff',
+      plane_opacity: 1.0
+    } as MenuFloorConfig,
     // ==========================================
     // [1] 뷰어 모드 파츠 선택 전용 아웃라인 설정
     // ==========================================

@@ -797,49 +797,27 @@ class ContactShadowFloor {
   private blurAmount: number;
   private shadowOpacity: number;
   public planeSize: number;
-  private plateRadius: number;
-
-  private needsUpdate = true;
-  private lastJointHash = NaN;
-  private _invGroupMatrix = new THREE.Matrix4();
-  private _modelBox = new THREE.Box3();
-  private _corner = new THREE.Vector3();
-  private _tightUniforms = {
-    uPlateRadius: { value: 2.5 },
-    uTightCenter: { value: new THREE.Vector2(0, 0) },
-    uTightSize: { value: 1.0 }
-  };
 
   constructor(config: any) {
     const radius = Number(config.radius ?? 2.5);
     const size = radius * 2;
-    this.plateRadius = radius;
     this.planeSize = size;
-    this._tightUniforms.uPlateRadius.value = radius;
-    this._tightUniforms.uTightSize.value = size;
-
     this.blurAmount = Number(config.shadow_blur ?? 0.5);
     const darkness = Number(config.shadow_darkness ?? 1.0);
     this.shadowOpacity = Number(config.shadow_opacity ?? 1.0);
     const planeColor = config.plane_color || '#ffffff';
     const planeOpacity = Number(config.plane_opacity ?? 1.0);
 
-    const RT_SIZE = 512;
+    const RT_SIZE = 1024;
 
-    // WebGL2 4x MSAA 적용으로 1차 뎁스 캡처의 폴리곤 계단선 원천 완화
-    this.renderTarget = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE, {
-      samples: 4
-    });
+    this.renderTarget = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
     this.renderTarget.texture.generateMipmaps = false;
-    this.renderTarget.texture.minFilter = THREE.LinearFilter;
-    this.renderTarget.texture.magFilter = THREE.LinearFilter;
 
     this.renderTargetBlur = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
     this.renderTargetBlur.texture.generateMipmaps = false;
-    this.renderTargetBlur.texture.minFilter = THREE.LinearFilter;
-    this.renderTargetBlur.texture.magFilter = THREE.LinearFilter;
 
     // 1. BVH 물리 충돌용 Cube (화면 미출력, visible = false)
+    // 윗면이 정확히 y = 0에 오도록 translate
     const cubeThickness = 0.04;
     const cubeGeo = new THREE.BoxGeometry(size, cubeThickness, size);
     cubeGeo.translate(0, -cubeThickness * 0.5, 0);
@@ -852,8 +830,14 @@ class ContactShadowFloor {
     this.cubeMesh.receiveShadow = false;
     this.group.add(this.cubeMesh);
 
-    // 2-1. 바닥 색상 채움 평면 (fillPlane) — 원형 FrontSide 단면
-    const circleGeometry = new THREE.CircleGeometry(radius, 64).rotateX(Math.PI / 2);
+    // 2. 바닥 평면 지오메트리 (공식 webgl_shadow_contact 예제 구조 유지, 원형으로 변경)
+    // CircleGeometry(radius, segments)를 rotateX(Math.PI / 2)로 XZ 평면에 눕힘
+    // fillPlane / shadowPlane이 동일 지오메트리를 공유하여 메모리 절약
+    const circleGeometry = new THREE.CircleGeometry(size / 2, 64).rotateX(Math.PI / 2);
+
+    // 2-1. 바닥 색상 채움 평면 (fillPlane) — 원형
+    // rotateX(Math.PI)로 윗면(FrontSide, +Y)을 향하게 함
+    // 카메라가 바닥 아래(-Y)로 내려가면 백페이스 컬링으로 100% 자동 투명화!
     const fillPlaneMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(planeColor),
       opacity: planeOpacity,
@@ -864,15 +848,15 @@ class ContactShadowFloor {
     this.fillPlane = new THREE.Mesh(circleGeometry, fillPlaneMat);
     this.fillPlane.name = 'base_plate_fill';
     this.fillPlane.rotateX(Math.PI);
-    this.fillPlane.position.y = -0.0001;
+    this.fillPlane.position.y = -0.0001; // 그림자 평면 바로 아래
     this.fillPlane.renderOrder = 0;
     this.fillPlane.castShadow = false;
     this.fillPlane.receiveShadow = false;
     this.group.add(this.fillPlane);
 
-    // 2-2. Contact Shadow 텍스처 수용 평면 (shadowPlane) — 1x1 단위 Plane을 타이트 Frustum 크기로 동적 스케일링
-    // 원형 바닥(fillPlane) 경계를 넘지 않도록 프래그먼트 셰이더에서 원형 마스킹 적용
-    const shadowPlaneGeo = new THREE.PlaneGeometry(1, 1).rotateX(Math.PI / 2);
+    // 2-2. Contact Shadow 텍스처 수용 평면 (shadowPlane) — 원형
+    // scale.y = -1로 텍스처 Y 반전을 보정, renderOrder = 1, depthWrite = false
+    // 카메라가 바닥 아래로 내려가면 그림자도 뒷면이 되어 자동 투명화!
     const shadowPlaneMat = new THREE.MeshBasicMaterial({
       map: this.renderTarget.texture,
       opacity: this.shadowOpacity,
@@ -880,41 +864,16 @@ class ContactShadowFloor {
       depthWrite: false,
       side: THREE.FrontSide
     });
-    shadowPlaneMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uPlateRadius = this._tightUniforms.uPlateRadius;
-      shader.uniforms.uTightCenter = this._tightUniforms.uTightCenter;
-      shader.uniforms.uTightSize = this._tightUniforms.uTightSize;
-      shader.vertexShader = /* glsl */ `
-        varying vec2 vGroupXZ;
-        uniform vec2 uTightCenter;
-        uniform float uTightSize;
-        ${shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-           vGroupXZ = position.xz * uTightSize + uTightCenter;`
-        )}
-      `;
-      shader.fragmentShader = /* glsl */ `
-        varying vec2 vGroupXZ;
-        uniform float uPlateRadius;
-        ${shader.fragmentShader.replace(
-          '#include <dithering_fragment>',
-          `#include <dithering_fragment>
-           float distFromCenter = length(vGroupXZ);
-           float circleMask = smoothstep(uPlateRadius, uPlateRadius - 0.015, distFromCenter);
-           gl_FragColor.a *= circleMask;`
-        )}
-      `;
-    };
-    this.shadowPlane = new THREE.Mesh(shadowPlaneGeo, shadowPlaneMat);
+    this.shadowPlane = new THREE.Mesh(circleGeometry, shadowPlaneMat);
     this.shadowPlane.name = 'base_plate_shadow';
-    this.shadowPlane.scale.set(size, -1, size);
+    this.shadowPlane.scale.y = -1;
     this.shadowPlane.renderOrder = 1;
     this.shadowPlane.castShadow = false;
     this.shadowPlane.receiveShadow = false;
     this.group.add(this.shadowPlane);
 
-    // 4. 가우시안 블러용 독립 단위 쿼드 및 카메라 (Near-plane 클리핑 원천 차단)
+    // 4. 가우시안 블러용 독립 단위 쿼드 및 카메라 (공식 예제 완전 일치)
+    // 1x1 Plane과 OrthographicCamera(-0.5, 0.5, 0.5, -0.5, 0, 1)로 Near-plane 클리핑 원천 차단
     this.blurPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1));
     this.blurPlane.visible = false;
 
@@ -922,19 +881,19 @@ class ContactShadowFloor {
     this.blurCamera.position.set(0, 0, 0.5);
     this.blurCamera.lookAt(0, 0, 0);
 
-    // 5. 그림자 캡처용 Orthographic 카메라 (로봇 XZ 바운딩에 맞춰 동적 타이트닝)
+    // 5. 그림자 캡처용 Orthographic 카메라 (바닥 중심에서 위(+Y)를 바라봄)
     this.shadowCamera = new THREE.OrthographicCamera(
-      -radius,
-      radius,
-      radius,
-      -radius,
-      -0.01,
+      -size / 2,
+      size / 2,
+      size / 2,
+      -size / 2,
+      0,
       2.0
     );
     this.shadowCamera.rotation.x = Math.PI / 2;
     this.group.add(this.shadowCamera);
 
-    // 6. Soft-Edge DepthMaterial (depthTest/depthWrite 활성화로 다층 파츠 X-Ray 투시 원천 차단)
+    // 6. webgl_shadow_contact 전용 DepthMaterial (darkness 제어)
     this.depthMaterial = new THREE.MeshDepthMaterial();
     this.depthMaterial.userData.darkness = { value: darkness };
     this.depthMaterial.onBeforeCompile = (shader) => {
@@ -943,12 +902,12 @@ class ContactShadowFloor {
         uniform float darkness;
         ${shader.fragmentShader.replace(
           'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
-          'float depthFactor = clamp(1.0 - fragCoordZ, 0.0, 1.0); gl_FragColor = vec4( vec3( 0.0 ), smoothstep(0.0, 1.0, depthFactor) * darkness );'
+          'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );'
         )}
       `;
     };
-    this.depthMaterial.depthTest = true;
-    this.depthMaterial.depthWrite = true;
+    this.depthMaterial.depthTest = false;
+    this.depthMaterial.depthWrite = false;
 
     // 7. 수평 / 수직 블러 셰이더 머티리얼
     this.horizontalBlurMaterial = new THREE.ShaderMaterial(HorizontalBlurShader);
@@ -958,26 +917,21 @@ class ContactShadowFloor {
     this.verticalBlurMaterial.depthTest = false;
   }
 
-  public markDirty() {
-    this.needsUpdate = true;
-  }
-
   private blurShadow(renderer: THREE.WebGLRenderer, amount: number) {
     this.blurPlane.visible = true;
 
-    // RT_SIZE(512) 기준 해상도 비례 스텝으로 2패스(수평 1 + 수직 1)만으로 부드러운 블러 달성
-    const blurStep = (amount * 1.35) / 512;
-
+    // 수평 블러
     this.blurPlane.material = this.horizontalBlurMaterial;
     this.horizontalBlurMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
-    this.horizontalBlurMaterial.uniforms.h.value = blurStep;
+    this.horizontalBlurMaterial.uniforms.h.value = (amount * 1) / 256;
 
     renderer.setRenderTarget(this.renderTargetBlur);
     renderer.render(this.blurPlane, this.blurCamera);
 
+    // 수직 블러
     this.blurPlane.material = this.verticalBlurMaterial;
     this.verticalBlurMaterial.uniforms.tDiffuse.value = this.renderTargetBlur.texture;
-    this.verticalBlurMaterial.uniforms.v.value = blurStep;
+    this.verticalBlurMaterial.uniforms.v.value = (amount * 1) / 256;
 
     renderer.setRenderTarget(this.renderTarget);
     renderer.render(this.blurPlane, this.blurCamera);
@@ -989,79 +943,20 @@ class ContactShadowFloor {
     renderer: THREE.WebGLRenderer,
     scene: THREE.Scene,
     modelGroup: THREE.Object3D,
-    jointRings: Record<string, THREE.Mesh>,
-    loadedJoints?: Record<string, THREE.Object3D>,
-    forceUpdate = false
+    jointRings: Record<string, THREE.Mesh>
   ) {
     if (!renderer || !scene || !modelGroup) return;
 
-    // 관절 회전 상태 해시로 Dirty Flag 자동 판별 (정지 상태에서는 GPU 재렌더 생략 -> FPS 0% 부하)
-    let jointHash = 0;
-    if (loadedJoints) {
-      let idx = 1;
-      for (const k in loadedJoints) {
-        const r = loadedJoints[k].rotation;
-        jointHash += (r.x * 1.13 + r.y * 2.37 + r.z * 3.71) * idx;
-        idx++;
-      }
+    // 로봇 모델의 실제 월드 바운딩 박스를 계산하여 shadowCamera.far 동적 조절 (줌 스케일 및 회전 기울기 보정)
+    const scaleY = Math.max(0.001, this.group.scale.y);
+    const modelBox = new THREE.Box3().setFromObject(modelGroup);
+    const modelSize = new THREE.Vector3();
+    modelBox.getSize(modelSize);
+    const dynamicHeight = Math.max(0.5, (modelSize.length() * 1.2) / scaleY);
+    if (Math.abs(this.shadowCamera.far - dynamicHeight) > 0.01) {
+      this.shadowCamera.far = dynamicHeight;
+      this.shadowCamera.updateProjectionMatrix();
     }
-    if (forceUpdate || Number.isNaN(this.lastJointHash) || Math.abs(jointHash - this.lastJointHash) > 1e-5) {
-      this.lastJointHash = jointHash;
-      this.needsUpdate = true;
-    }
-
-    if (!this.needsUpdate) return;
-    this.needsUpdate = false;
-
-    // 국소 행렬만 갱신 (전체 scene 순회 방지)
-    modelGroup.updateMatrixWorld(true);
-    this.group.updateMatrixWorld(true);
-
-    // [핵심] ShadowCamera Frustum 타이트 바운딩 (로봇 XZ 바운딩 영역에 밀착시켜 텍셀 밀도 4~16배 극대화)
-    this._modelBox.setFromObject(modelGroup);
-    this._invGroupMatrix.copy(this.group.matrixWorld).invert();
-
-    let minX = Infinity, maxX = -Infinity;
-    let minY = Infinity, maxY = -Infinity;
-    let minZ = Infinity, maxZ = -Infinity;
-    const bMin = this._modelBox.min;
-    const bMax = this._modelBox.max;
-
-    for (let i = 0; i < 8; i++) {
-      this._corner.set(
-        (i & 1) ? bMax.x : bMin.x,
-        (i & 2) ? bMax.y : bMin.y,
-        (i & 4) ? bMax.z : bMin.z
-      ).applyMatrix4(this._invGroupMatrix);
-      if (this._corner.x < minX) minX = this._corner.x;
-      if (this._corner.x > maxX) maxX = this._corner.x;
-      if (this._corner.y < minY) minY = this._corner.y;
-      if (this._corner.y > maxY) maxY = this._corner.y;
-      if (this._corner.z < minZ) minZ = this._corner.z;
-      if (this._corner.z > maxZ) maxZ = this._corner.z;
-    }
-
-    const centerX = (minX + maxX) * 0.5;
-    const centerZ = (minZ + maxZ) * 0.5;
-    const halfSpan = Math.max((maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
-    // 블러 번짐 여유 마진 25% 포함, 바닥 원판 반경 이내로 타이트닝
-    const tightHalf = Math.min(this.plateRadius, Math.max(0.15, halfSpan * 1.25));
-    const tightSize = tightHalf * 2;
-
-    this.shadowCamera.position.set(centerX, 0, centerZ);
-    this.shadowCamera.left = -tightHalf;
-    this.shadowCamera.right = tightHalf;
-    this.shadowCamera.top = tightHalf;
-    this.shadowCamera.bottom = -tightHalf;
-    this.shadowCamera.far = Math.max(0.8, (maxY - Math.min(0, minY)) * 1.2);
-    this.shadowCamera.updateProjectionMatrix();
-    this.shadowCamera.updateMatrixWorld(true);
-
-    // shadowPlane 크기 및 위치를 타이트한 shadowCamera 영역과 1:1 동기화
-    this.shadowPlane.position.set(centerX, 0, centerZ);
-    this.shadowPlane.scale.set(tightSize, -1, tightSize);
-    this._tightUniforms.uTightCenter.value.set(centerX, centerZ);
-    this._tightUniforms.uTightSize.value = tightSize;
 
     // 배경 및 바닥 메쉬, 조인트 링 임시 숨김 (로봇 본체만 깊이 버퍼에 투영)
     const initialBackground = scene.background;
@@ -1087,6 +982,9 @@ class ContactShadowFloor {
       }
     }
 
+    // 모델 월드 행렬 업데이트 보장
+    scene.updateMatrixWorld(true);
+
     scene.overrideMaterial = this.depthMaterial;
 
     const prevTarget = renderer.getRenderTarget();
@@ -1096,9 +994,10 @@ class ContactShadowFloor {
 
     scene.overrideMaterial = null;
 
-    // 최적화된 단일 2패스(수평 1 + 수직 1) 가우시안 블러 적용
+    // 2단계 가우시안 블러 적용
     if (this.blurAmount > 0) {
       this.blurShadow(renderer, this.blurAmount);
+      this.blurShadow(renderer, this.blurAmount * 0.4);
     }
 
     // 원상 복구
@@ -2865,14 +2764,7 @@ class ThreeEngine {
           // 회전: modelGroup Quaternion만 추종 (관절 움직임 무관, 사용자 드래그 기울기만 반영)
           this.contactShadowFloor.group.quaternion.copy(this.modelGroup.quaternion);
         }
-        this.contactShadowFloor.render(
-          this.renderer,
-          this.scene,
-          this.modelGroup,
-          this.jointRings,
-          this.loadedJoints,
-          this.mixer !== null
-        );
+        this.contactShadowFloor.render(this.renderer, this.scene, this.modelGroup, this.jointRings);
       }
     }
 

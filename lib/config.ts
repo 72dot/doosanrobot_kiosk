@@ -145,7 +145,16 @@ export interface BasePlateConfig {
   enabled: boolean;
   target: string;
   radius: number;
+  shadow_radius?: number;
+  shadow_offset_x?: number;
+  shadow_offset_z?: number;
+  shadow_far?: number;
+  rt_size?: number;
   shadow_blur: number;
+  shadow_blur_min?: number;
+  shadow_blur_max?: number;
+  shadow_blur_falloff?: number;
+  shadow_falloff?: number;
   shadow_darkness: number;
   shadow_opacity: number;
   plane_color: string;
@@ -225,6 +234,26 @@ export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
   allowHotkeyToggle: false
 };
 
+export const DEFAULT_BASE_PLATE_CONFIG: BasePlateConfig = {
+  enabled: true,
+  target: "base_joint",
+  radius: 2.5,
+  shadow_radius: 0,
+  shadow_offset_x: 0,
+  shadow_offset_z: 0,
+  shadow_far: 0.75,
+  rt_size: 1024,
+  shadow_blur: 0.5,
+  shadow_blur_min: 0.1,
+  shadow_blur_max: 2.0,
+  shadow_blur_falloff: 1.3,
+  shadow_falloff: 1.3,
+  shadow_darkness: 1.0,
+  shadow_opacity: 1,
+  plane_color: "#ffffff",
+  plane_opacity: 1
+};
+
 export const DEFAULT_MENU_GLASS_CONFIG: MenuGlassConfig = {
   face: {
     roughness: 0.2,
@@ -267,16 +296,7 @@ export const VIEWER_CONFIG = {
   title: 'ROBOT GALLERY',
   visuals: {
     debug: false,
-    base_plate: {
-      enabled: true,
-      target: "base_joint",
-      radius: 2.5,
-      shadow_blur: 0.5,
-      shadow_darkness: 1,
-      shadow_opacity: 1,
-      plane_color: "#ffffff",
-      plane_opacity: 1
-    } as BasePlateConfig,
+    base_plate: { ...DEFAULT_BASE_PLATE_CONFIG } as BasePlateConfig,
     joint_rings: { enabled: true, color: "#00ad1d", radius: 0.35, tube: 0.02, opacity: 1.0 },
     cables: { ...DEFAULT_CABLES_CONFIG },
     collision: { ...DEFAULT_COLLISION_CONFIG },

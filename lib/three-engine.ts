@@ -2957,6 +2957,10 @@ class ThreeEngine {
     const state = useViewerStore.getState();
 
     const isMenu = state.appState === 'MENU';
+    const targetEnvRotX = isMenu ? -Math.PI / 2 : 0;
+    if (this.scene.environmentRotation.x !== targetEnvRotX) {
+      this.scene.environmentRotation.set(targetEnvRotX, 0, 0);
+    }
     if (this.menuLightGroup.visible !== isMenu) {
       this.menuLightGroup.visible = isMenu;
       this.viewerLightGroup.visible = !isMenu;

@@ -705,7 +705,12 @@ uniform float uAperture;
 uniform float uMaxblur;
 
 void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
-  float viewZ = (depth >= 0.999999) ? -50.0 : getViewZ(depth);
+  // 바닥면(depthWrite: false) 및 무한 배경 픽셀은 DOF 블러 연산 제외 (퍼포먼스 최적화 및 블러 중복 방지)
+  if (depth >= 0.999999) {
+    outputColor = inputColor;
+    return;
+  }
+  float viewZ = getViewZ(depth);
   float factor = (uFocus + viewZ);
 
   // 광학적 피사계 심도 허용 범위(Depth of Field deadzone): 초점면 전후 20cm는 무손실 핀포커스 100% 보장
@@ -1048,6 +1053,8 @@ class ContactShadowFloor {
   }
 }
 
+const MENU_SHADOW_PROXY_LAYER = 15;
+
 class MenuContactShadowFloor {
   public group = new THREE.Group();
   public fillPlane: THREE.Mesh;
@@ -1057,13 +1064,15 @@ class MenuContactShadowFloor {
   private shadowCamera: THREE.OrthographicCamera;
   private renderTarget: THREE.WebGLRenderTarget;
   private renderTargetBlur: THREE.WebGLRenderTarget;
-  private depthMaterial: THREE.MeshDepthMaterial;
+  public depthMaterial: THREE.MeshDepthMaterial;
+  public transitionDepthMaterial: THREE.MeshDepthMaterial;
   private horizontalBlurMaterial: THREE.ShaderMaterial;
   private verticalBlurMaterial: THREE.ShaderMaterial;
 
   private blurAmount: number;
   private shadowOpacity: number;
-  private shadowPlaneMat: THREE.MeshBasicMaterial;
+  private baseDarkness: number;
+  private shadowPlaneMat: THREE.ShaderMaterial;
   private fillPlaneMat: THREE.MeshBasicMaterial;
 
   constructor(config: MenuFloorConfig) {
@@ -1077,6 +1086,7 @@ class MenuContactShadowFloor {
 
     this.blurAmount = Number(config.shadow_blur ?? 2.8);
     const darkness = Number(config.shadow_darkness ?? 0.75);
+    this.baseDarkness = darkness;
     this.shadowOpacity = Number(config.shadow_opacity ?? 0.35);
     const planeColor = config.plane_color || '#ffffff';
     const planeOpacity = Number(config.plane_opacity ?? 1.0);
@@ -1089,48 +1099,72 @@ class MenuContactShadowFloor {
     this.renderTargetBlur = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
     this.renderTargetBlur.texture.generateMipmaps = false;
 
-    // 1. 화면 전체를 덮는 대형 배경 바닥면 (CSS --color3와 동일 색상, toneMapped: false로 경계 없이 일체화)
+    // 1. 화면 전체를 덮는 대형 배경 바닥면 (depthWrite: false로 DOF 배제 + Opaque 버킷 유지로 유리 투과 보장)
     const fillGeo = new THREE.PlaneGeometry(floorSize, floorSize).rotateX(Math.PI / 2);
     this.fillPlaneMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(planeColor),
       opacity: planeOpacity,
       transparent: planeOpacity < 1.0,
-      depthWrite: planeOpacity >= 1.0,
+      depthWrite: false,
       toneMapped: false,
       side: THREE.FrontSide
     });
     this.fillPlane = new THREE.Mesh(fillGeo, this.fillPlaneMat);
     this.fillPlane.name = 'menu_floor_fill';
     this.fillPlane.rotateX(Math.PI); // +Y 윗면이 FrontSide가 되도록 회전
-    this.fillPlane.renderOrder = 0;
+    this.fillPlane.renderOrder = -20;
     this.fillPlane.castShadow = false;
     this.fillPlane.receiveShadow = false;
     this.group.add(this.fillPlane);
 
-    // 2. Contact Shadow 텍스처 수용 평면 (유리판 나선 핵심 영역에 타이트 매핑 + 외곽 Smooth Edge Fade)
+    // 2. Contact Shadow 텍스처 수용 평면 (planeOpacity >= 1.0이면 Opaque 합성 셰이더로 유리 transmission 패스에 직접 포함)
     const shadowGeo = new THREE.PlaneGeometry(shadowWidth, shadowDepth).rotateX(Math.PI / 2);
-    this.shadowPlaneMat = new THREE.MeshBasicMaterial({
-      map: this.renderTarget.texture,
-      opacity: this.shadowOpacity,
-      transparent: true,
+    this.shadowPlaneMat = new THREE.ShaderMaterial({
+      uniforms: {
+        tShadow: { value: this.renderTarget.texture },
+        uPlaneColor: { value: new THREE.Color(planeColor) },
+        uShadowOpacity: { value: this.shadowOpacity },
+        uPlaneOpacity: { value: planeOpacity }
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tShadow;
+        uniform vec3 uPlaneColor;
+        uniform float uShadowOpacity;
+        uniform float uPlaneOpacity;
+        varying vec2 vUv;
+        void main() {
+          float shadowAlpha = texture2D(tShadow, vUv).a;
+          float edgeX = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
+          float edgeY = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+          float factor = clamp(shadowAlpha * edgeX * edgeY * uShadowOpacity, 0.0, 1.0);
+          if (uPlaneOpacity >= 1.0) {
+            gl_FragColor = vec4(mix(uPlaneColor, vec3(0.0), factor), 1.0);
+          } else {
+            gl_FragColor = vec4(vec3(0.0), factor);
+          }
+          #include <colorspace_fragment>
+        }
+      `,
+      transparent: planeOpacity < 1.0,
       depthWrite: false,
       toneMapped: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
       side: THREE.FrontSide
     });
-    this.shadowPlaneMat.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <map_fragment>',
-        `#include <map_fragment>
-        float edgeX = smoothstep(0.0, 0.08, vMapUv.x) * smoothstep(1.0, 0.92, vMapUv.x);
-        float edgeY = smoothstep(0.0, 0.08, vMapUv.y) * smoothstep(1.0, 0.92, vMapUv.y);
-        diffuseColor.a *= edgeX * edgeY;`
-      );
-    };
     this.shadowPlane = new THREE.Mesh(shadowGeo, this.shadowPlaneMat);
     this.shadowPlane.name = 'menu_floor_shadow';
     this.shadowPlane.position.set(0, 0.002, shadowCenterZ);
     this.shadowPlane.scale.y = -1;
-    this.shadowPlane.renderOrder = 1;
+    this.shadowPlane.renderOrder = -19;
     this.shadowPlane.castShadow = false;
     this.shadowPlane.receiveShadow = false;
     this.group.add(this.shadowPlane);
@@ -1143,7 +1177,7 @@ class MenuContactShadowFloor {
     this.blurCamera.position.set(0, 0, 0.5);
     this.blurCamera.lookAt(0, 0, 0);
 
-    // 4. 바닥에서 위(+Y)를 올려다보는 Orthographic 그림자 카메라
+    // 4. 바닥에서 위(+Y)를 올려다보는 Orthographic 그림자 카메라 (전용 Proxy Layer 15만 격리 캡처)
     this.shadowCamera = new THREE.OrthographicCamera(
       -shadowWidth / 2,
       shadowWidth / 2,
@@ -1154,23 +1188,12 @@ class MenuContactShadowFloor {
     );
     this.shadowCamera.position.set(0, 0, shadowCenterZ);
     this.shadowCamera.rotation.x = Math.PI / 2;
+    this.shadowCamera.layers.set(MENU_SHADOW_PROXY_LAYER);
     this.group.add(this.shadowCamera);
 
-    // 5. DepthMaterial (바닥과의 거리 차이에 따라 은은한 감쇠 적용)
-    this.depthMaterial = new THREE.MeshDepthMaterial();
-    this.depthMaterial.userData.darkness = { value: darkness };
-    this.depthMaterial.onBeforeCompile = (shader) => {
-      shader.uniforms.darkness = this.depthMaterial.userData.darkness;
-      shader.fragmentShader = /* glsl */ `
-        uniform float darkness;
-        ${shader.fragmentShader.replace(
-          'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
-          'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );'
-        )}
-      `;
-    };
-    this.depthMaterial.depthTest = false;
-    this.depthMaterial.depthWrite = false;
+    // 5. DepthMaterial (공용 기본 + 전환 카드 개별 페이드용)
+    this.depthMaterial = this.createDepthMaterial(darkness);
+    this.transitionDepthMaterial = this.createDepthMaterial(darkness);
 
     this.horizontalBlurMaterial = new THREE.ShaderMaterial(HorizontalBlurShader);
     this.horizontalBlurMaterial.depthTest = false;
@@ -1179,13 +1202,55 @@ class MenuContactShadowFloor {
     this.verticalBlurMaterial.depthTest = false;
   }
 
+  private createDepthMaterial(darkness: number): THREE.MeshDepthMaterial {
+    const mat = new THREE.MeshDepthMaterial();
+    mat.userData.darkness = { value: darkness };
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.darkness = mat.userData.darkness;
+      shader.fragmentShader = /* glsl */ `
+        uniform float darkness;
+        ${shader.fragmentShader.replace(
+          'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
+          'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );'
+        )}
+      `;
+    };
+    mat.depthTest = false;
+    mat.depthWrite = false;
+    mat.side = THREE.DoubleSide;
+    return mat;
+  }
+
+  public setTransitionShadowFactor(factor: number) {
+    const clamped = Math.max(0, Math.min(1, factor));
+    this.transitionDepthMaterial.userData.darkness.value = this.baseDarkness * clamped;
+  }
+
   public setFloorColor(hex: string) {
     this.fillPlaneMat.color.set(hex);
+    this.shadowPlaneMat.uniforms.uPlaneColor.value.set(hex);
   }
 
   public setFade(factor: number) {
     const clamped = Math.max(0, Math.min(1, factor));
-    this.shadowPlaneMat.opacity = this.shadowOpacity * clamped;
+    this.shadowPlaneMat.uniforms.uShadowOpacity.value = this.shadowOpacity * clamped;
+  }
+
+  public clearShadow(renderer: THREE.WebGLRenderer) {
+    if (!renderer) return;
+    const initialClearAlpha = renderer.getClearAlpha();
+    const initialClearColor = new THREE.Color();
+    renderer.getClearColor(initialClearColor);
+    const prevTarget = renderer.getRenderTarget();
+
+    renderer.setClearColor(0x000000, 0);
+    renderer.setRenderTarget(this.renderTarget);
+    renderer.clear();
+    renderer.setRenderTarget(this.renderTargetBlur);
+    renderer.clear();
+
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(initialClearColor, initialClearAlpha);
   }
 
   private blurShadow(renderer: THREE.WebGLRenderer, amount: number) {
@@ -1210,8 +1275,7 @@ class MenuContactShadowFloor {
 
   public render(
     renderer: THREE.WebGLRenderer,
-    scene: THREE.Scene,
-    modelGroup: THREE.Object3D
+    scene: THREE.Scene
   ) {
     if (!renderer || !scene) return;
 
@@ -1225,21 +1289,13 @@ class MenuContactShadowFloor {
     renderer.shadowMap.autoUpdate = false;
     renderer.setClearColor(0x000000, 0);
 
-    this.fillPlane.visible = false;
-    this.shadowPlane.visible = false;
     this.blurPlane.visible = false;
-    const prevModelVisible = modelGroup.visible;
-    modelGroup.visible = false;
-
-    scene.updateMatrixWorld(true);
-    scene.overrideMaterial = this.depthMaterial;
 
     const prevTarget = renderer.getRenderTarget();
     renderer.setRenderTarget(this.renderTarget);
     renderer.clear();
+    // shadowCamera가 Layer 15(Shadow Proxy)만 보므로 overrideMaterial이나 다른 객체 숨김 없이 직접 렌더
     renderer.render(scene, this.shadowCamera);
-
-    scene.overrideMaterial = null;
 
     if (this.blurAmount > 0) {
       this.blurShadow(renderer, this.blurAmount);
@@ -1250,16 +1306,13 @@ class MenuContactShadowFloor {
     renderer.setClearColor(initialClearColor, initialClearAlpha);
     scene.background = initialBackground;
     renderer.shadowMap.autoUpdate = initialShadowAutoUpdate;
-
-    this.fillPlane.visible = true;
-    this.shadowPlane.visible = true;
-    modelGroup.visible = prevModelVisible;
   }
 
   public dispose() {
     this.renderTarget.dispose();
     this.renderTargetBlur.dispose();
     this.depthMaterial.dispose();
+    this.transitionDepthMaterial.dispose();
     this.horizontalBlurMaterial.dispose();
     this.verticalBlurMaterial.dispose();
     this.fillPlane.geometry.dispose();
@@ -1293,6 +1346,9 @@ class ThreeEngine {
 
   menuGroup = new THREE.Group();
   helixGroup = new THREE.Group();
+  menuShadowProxyGroup = new THREE.Group();
+  private menuShadowProxyGeo: THREE.BoxGeometry | null = null;
+  private menuShadowProxyMat: THREE.MeshBasicMaterial | null = null;
   modelGroup = new THREE.Group();
   viewerLightGroup = new THREE.Group();
   menuLightGroup = new THREE.Group();
@@ -1402,6 +1458,7 @@ class ThreeEngine {
     this.scene.add(this.modelGroup);
     this.menuGroup.add(this.helixGroup);
     this.scene.add(this.menuGroup);
+    this.scene.add(this.menuShadowProxyGroup);
     this.scene.add(this.viewerLightGroup);
     this.scene.add(this.menuLightGroup);
 
@@ -1659,6 +1716,11 @@ class ThreeEngine {
     this.contactShadowFloor?.dispose();
     this.contactShadowFloor = null;
     this.contactShadowTargetJoint = null;
+    this.menuShadowProxyGroup.clear();
+    this.menuShadowProxyGeo?.dispose();
+    this.menuShadowProxyGeo = null;
+    this.menuShadowProxyMat?.dispose();
+    this.menuShadowProxyMat = null;
     this.menuFloor?.dispose();
     this.menuFloor = null;
     handEngine.dispose();
@@ -1713,8 +1775,70 @@ class ThreeEngine {
     }
     if (config && config.enabled !== false) {
       this.menuFloor = new MenuContactShadowFloor(config);
-      this.menuFloor.group.visible = useViewerStore.getState().appState === 'MENU';
+      const isMenuVisible = useViewerStore.getState().appState === 'MENU' && !this.isIntroAnimating && !this.isFirstMenuLoad;
+      this.menuFloor.group.visible = isMenuVisible;
+      this.menuShadowProxyGroup.visible = isMenuVisible;
+      if (this.isIntroAnimating || this.isFirstMenuLoad) {
+        this.menuFloor.setFade(0);
+      }
       this.scene.add(this.menuFloor.group);
+    } else {
+      this.menuShadowProxyGroup.visible = false;
+    }
+    this.syncMenuShadowProxyMaterials();
+  }
+
+  private getDefaultShadowProxyMaterial(): THREE.Material {
+    if (this.menuFloor) {
+      return this.menuFloor.depthMaterial;
+    }
+    if (!this.menuShadowProxyMat) {
+      this.menuShadowProxyMat = new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        transparent: false,
+        side: THREE.DoubleSide
+      });
+    }
+    return this.menuShadowProxyMat;
+  }
+
+  private syncMenuShadowProxyMaterials() {
+    const defaultMat = this.getDefaultShadowProxyMaterial();
+    this.menuShadowProxyGroup.children.forEach((proxy: any) => {
+      if (proxy.isMesh) {
+        proxy.material = proxy.userData?.useTransitionFade && this.menuFloor
+          ? this.menuFloor.transitionDepthMaterial
+          : defaultMat;
+      }
+    });
+  }
+
+  private syncMenuShadowProxies() {
+    this.helixGroup.updateMatrixWorld(true);
+    if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.helixGroup) {
+      this.transitionData.mesh.updateMatrixWorld(true, false);
+    }
+    const items = this.helixGroup.children;
+    for (let i = 0; i < items.length; i++) {
+      const card = items[i] as any;
+      const proxy = card?.userData?.shadowProxy as THREE.Mesh | undefined;
+      if (!proxy) continue;
+      proxy.visible = card.visible && !card.userData.suppressShadow;
+      if (proxy.visible) {
+        proxy.matrix.copy(card.matrixWorld);
+        proxy.matrixWorld.copy(card.matrixWorld);
+      }
+    }
+    if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.helixGroup) {
+      const card = this.transitionData.mesh as any;
+      const proxy = card?.userData?.shadowProxy as THREE.Mesh | undefined;
+      if (proxy) {
+        proxy.visible = card.visible && !card.userData.suppressShadow;
+        if (proxy.visible) {
+          proxy.matrix.copy(card.matrixWorld);
+          proxy.matrixWorld.copy(card.matrixWorld);
+        }
+      }
     }
   }
 
@@ -1790,6 +1914,13 @@ class ThreeEngine {
     const panelWidth = 1.2; const panelHeight = 1.2; const shape = this.createRoundedRectShape(panelWidth, panelHeight, 0.08);
     const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 5 });
     geometry.center();
+
+    // 복제 오브젝트(Shadow Proxy) 정리 및 초경량 12-트라이앵글 BoxGeometry 공유 생성 (불투명/비가시)
+    this.menuShadowProxyGroup.clear();
+    if (!this.menuShadowProxyGeo) {
+      this.menuShadowProxyGeo = new THREE.BoxGeometry(panelWidth + 0.02, panelHeight + 0.02, 0.03);
+    }
+    const defaultProxyMat = this.getDefaultShadowProxyMaterial();
     const posAttribute = geometry.attributes.position; const uvAttribute = geometry.attributes.uv;
     for (let i = 0; i < posAttribute.count; i++) {
       const x = posAttribute.getX(i); const y = posAttribute.getY(i); const z = posAttribute.getZ(i);
@@ -1973,6 +2104,16 @@ class ThreeEngine {
         mesh.position.copy(finalPos);
       }
       this.helixGroup.add(mesh);
+
+      // 1:1 추종 불투명 Shadow Proxy 생성 (Layer 15 격리: 메인 카메라/DOF/레이캐스트 제외)
+      const proxyMesh = new THREE.Mesh(this.menuShadowProxyGeo!, defaultProxyMat);
+      proxyMesh.layers.set(MENU_SHADOW_PROXY_LAYER);
+      proxyMesh.matrixAutoUpdate = false;
+      proxyMesh.visible = false;
+      proxyMesh.castShadow = false;
+      proxyMesh.receiveShadow = false;
+      this.menuShadowProxyGroup.add(proxyMesh);
+      mesh.userData.shadowProxy = proxyMesh;
     });
     // 메뉴 나선 전체를 X축 기준 시계 방향 90도 회전 (-PI/2) 및 아래쪽 중심 (0, -5, 0) 배치
     this.menuGroup.position.set(0, -5.0, 0);
@@ -2968,9 +3109,11 @@ class ThreeEngine {
     }
 
     if (isMenu) {
+      const showMenuFloor = !this.isIntroAnimating && !this.isFirstMenuLoad && (VIEWER_CONFIG.visuals.menu_floor?.enabled !== false);
       if (this.menuFloor) {
-        this.menuFloor.group.visible = VIEWER_CONFIG.visuals.menu_floor?.enabled !== false;
+        this.menuFloor.group.visible = showMenuFloor;
       }
+      this.menuShadowProxyGroup.visible = showMenuFloor;
       const Y_STEP = -0.7; const THETA_STEP = 0.6; const idealRotY = -(this.targetScrollIndex * THETA_STEP); const idealPosY = -(this.targetScrollIndex * Y_STEP);
       this.helixGroup.rotation.y += (idealRotY - this.helixGroup.rotation.y) * 0.1; this.helixGroup.position.y += (idealPosY - this.helixGroup.position.y) * 0.1;
       if (this.isIntroAnimating) {
@@ -3015,13 +3158,15 @@ class ThreeEngine {
         this.updateSelectionFades(delta);
       }
 
-      if (this.menuFloor && this.menuFloor.group.visible && this.renderer) {
-        this.menuFloor.render(this.renderer, this.scene, this.modelGroup);
+      if (this.menuFloor && showMenuFloor && this.renderer) {
+        this.syncMenuShadowProxies();
+        this.menuFloor.render(this.renderer, this.scene);
       }
     } else {
       if (this.menuFloor) {
         this.menuFloor.group.visible = false;
       }
+      this.menuShadowProxyGroup.visible = false;
       this.camera.up.set(0, 1, 0);
       this.camera.lookAt(0, 0, 0);
       if (this.mixer) this.mixer.update(delta);
@@ -3350,17 +3495,13 @@ class ThreeEngine {
     this.camera.zoom = startZoom;
     this.camera.updateProjectionMatrix();
 
+    this.menuShadowProxyGroup.visible = false;
     if (this.menuFloor) {
+      this.menuFloor.group.visible = false;
       this.menuFloor.setFade(0);
-      const floorProxy = { f: 0 };
-      gsap.to(floorProxy, {
-        f: 1,
-        duration: 1.6,
-        ease: "power2.out",
-        onUpdate: () => {
-          this.menuFloor?.setFade(floorProxy.f);
-        }
-      });
+      if (this.renderer) {
+        this.menuFloor.clearShadow(this.renderer);
+      }
     }
 
     const items = this.helixGroup.children.filter(c => c.userData.isMenuItem); const totalItems = items.length;
@@ -3389,6 +3530,25 @@ class ThreeEngine {
         this.currentMenuFocusDistance = defaultFocus;
         if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           this.menuBokehEffect.focus = defaultFocus;
+        }
+        // 모든 카드(finalPos) 및 카메라 인트로 완료 후 Contact Shadow 바닥면 & 복제 오브젝트 함께 등장
+        if (this.menuFloor && VIEWER_CONFIG.visuals.menu_floor?.enabled !== false) {
+          this.menuFloor.group.visible = true;
+          this.menuShadowProxyGroup.visible = true;
+          this.menuFloor.setFade(0);
+          this.syncMenuShadowProxies();
+          if (this.renderer) {
+            this.menuFloor.render(this.renderer, this.scene);
+          }
+          const floorProxy = { f: 0 };
+          gsap.to(floorProxy, {
+            f: 1,
+            duration: 0.9,
+            ease: "power2.out",
+            onUpdate: () => {
+              this.menuFloor?.setFade(floorProxy.f);
+            }
+          });
         }
       }
     });
@@ -3585,6 +3745,14 @@ class ThreeEngine {
     const targetAperture = Number(dofConf.transition_aperture ?? 0.025);
     const targetMaxblur = Number(dofConf.transition_maxblur ?? 0.015);
 
+    const selectedCard = this.transitionData.mesh;
+    const selectedProxy = selectedCard?.userData?.shadowProxy as THREE.Mesh | undefined;
+    if (selectedProxy && this.menuFloor) {
+      selectedProxy.userData.useTransitionFade = true;
+      selectedProxy.material = this.menuFloor.transitionDepthMaterial;
+      this.menuFloor.setTransitionShadowFactor(1);
+    }
+
     let proxy = { p: 0 };
     gsap.to(proxy, {
       p: 1, duration: this.transitionData.duration / 1000, ease: "expo.inOut",
@@ -3593,6 +3761,14 @@ class ThreeEngine {
         this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetPos, eased);
         this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetQuat, eased);
         this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetScale, eased);
+
+        const shadowFade = Math.max(0, 1.0 - eased * 2.2);
+        if (selectedCard) {
+          selectedCard.userData.suppressShadow = shadowFade <= 0.001;
+        }
+        if (selectedProxy && this.menuFloor) {
+          this.menuFloor.setTransitionShadowFactor(shadowFade);
+        }
 
         if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           const dofFactor = Math.sin(eased * Math.PI * 0.5);
@@ -3616,6 +3792,14 @@ class ThreeEngine {
       },
       onComplete: () => {
         this.transitionData.isActive = false;
+        if (selectedCard) {
+          selectedCard.userData.suppressShadow = true;
+        }
+        if (selectedProxy) {
+          selectedProxy.userData.useTransitionFade = false;
+          selectedProxy.material = this.getDefaultShadowProxyMaterial();
+        }
+        this.menuFloor?.setTransitionShadowFactor(1);
         if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           this.menuBokehEffect.aperture = baseAperture;
           this.menuBokehEffect.maxblur = baseMaxblur;
@@ -3649,6 +3833,17 @@ class ThreeEngine {
     const targetAperture = Number(dofConf.transition_aperture ?? 0.025);
     const targetMaxblur = Number(dofConf.transition_maxblur ?? 0.015);
 
+    const returningCard = this.transitionData.mesh;
+    const returningProxy = returningCard?.userData?.shadowProxy as THREE.Mesh | undefined;
+    if (returningCard) {
+      returningCard.userData.suppressShadow = true;
+    }
+    if (returningProxy && this.menuFloor) {
+      returningProxy.userData.useTransitionFade = true;
+      returningProxy.material = this.menuFloor.transitionDepthMaterial;
+      this.menuFloor.setTransitionShadowFactor(0);
+    }
+
     let proxy = { p: 0 };
     gsap.to(proxy, {
       p: 1, duration: this.transitionData.duration / 1000, ease: "expo.inOut",
@@ -3657,6 +3852,14 @@ class ThreeEngine {
         this.transitionData.mesh.position.lerpVectors(this.transitionData.startWorldPos, targetWorldPos, eased);
         this.transitionData.mesh.quaternion.slerpQuaternions(this.transitionData.startWorldRot, targetWorldQuat, eased);
         this.transitionData.mesh.scale.lerpVectors(this.transitionData.startWorldScale, targetWorldScale, eased);
+
+        const shadowFade = eased <= 0.6 ? 0 : (eased - 0.6) / 0.4;
+        if (returningCard) {
+          returningCard.userData.suppressShadow = shadowFade <= 0.001;
+        }
+        if (returningProxy && this.menuFloor) {
+          this.menuFloor.setTransitionShadowFactor(shadowFade);
+        }
 
         if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           const dofFactor = Math.sin((1.0 - eased) * Math.PI * 0.5);
@@ -3694,6 +3897,14 @@ class ThreeEngine {
       },
       onComplete: () => {
         this.transitionData.isActive = false;
+        if (returningCard) {
+          returningCard.userData.suppressShadow = false;
+        }
+        if (returningProxy) {
+          returningProxy.userData.useTransitionFade = false;
+          returningProxy.material = this.getDefaultShadowProxyMaterial();
+        }
+        this.menuFloor?.setTransitionShadowFactor(1);
         if (this.menuBokehPass && this.menuBokehPass.enabled && this.menuBokehEffect) {
           this.menuBokehEffect.aperture = baseAperture;
           this.menuBokehEffect.maxblur = baseMaxblur;
@@ -3728,6 +3939,11 @@ class ThreeEngine {
       }
       mesh.scale.set(1, 1, 1);
       mesh.userData.selectionWeight = 0;
+      mesh.userData.suppressShadow = false;
+      if (mesh.userData.shadowProxy) {
+        mesh.userData.shadowProxy.userData.useTransitionFade = false;
+        mesh.userData.shadowProxy.material = this.getDefaultShadowProxyMaterial();
+      }
       mesh.traverse((child: any) => {
         if (child.isMesh) {
           const materials = Array.isArray(child.material) ? child.material : [child.material];
@@ -3776,6 +3992,11 @@ class ThreeEngine {
         }
         child.scale.set(1, 1, 1);
         child.userData.selectionWeight = 0;
+        child.userData.suppressShadow = false;
+        if (child.userData.shadowProxy) {
+          child.userData.shadowProxy.userData.useTransitionFade = false;
+          child.userData.shadowProxy.material = this.getDefaultShadowProxyMaterial();
+        }
         const materials = Array.isArray(child.material) ? child.material : [child.material];
         materials.forEach((m: any) => {
           if (m.emissive) {

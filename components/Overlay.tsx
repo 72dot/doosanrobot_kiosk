@@ -130,7 +130,7 @@ export function Overlay() {
         {/* Top Widget Style Header Section */}
         <header className="w-full mb-6 sm:mb-8 flex flex-col sm:flex-row items-center justify-between gap-4 px-2 sm:px-4">
           <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-white shadow-[0_10px_24px_-8px_rgba(18,28,45,0.06)] flex items-center justify-center text-[var(--color1)] shrink-0 border border-gray-100">
+            <div className="w-14 h-14 rounded-2xl bg-white/90 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white/90 flex items-center justify-center text-[var(--color1)] shrink-0">
               <span className="material-symbols-outlined !text-[2.6rem] font-semibold leading-none">question_mark</span>
             </div>
             <div className="flex flex-col text-left">

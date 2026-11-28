@@ -171,6 +171,13 @@ export interface MenuFloorConfig {
   shadowFar: number;
   rtSize: number;
   shadow_blur: number;
+  shadow_blur_min?: number;
+  shadow_blur_max?: number;
+  shadow_blur_falloff?: number;
+  shadow_falloff?: number;
+  shadow_perspective_scale?: number;
+  shadow_perspective_scale_x?: number;
+  shadow_perspective_scale_z?: number;
   shadow_darkness: number;
   shadow_opacity: number;
   plane_color: string;
@@ -330,16 +337,23 @@ export const VIEWER_CONFIG = {
     },
     menu_floor: {
       enabled: true,
-      floorY: -9.0,
+      floorY: -8.05,
       floorSize: 150,
-      shadowWidth: 12.0,
-      shadowDepth: 22.0,
+      shadowWidth: 18.0,
+      shadowDepth: 32.0,
       shadowCenterZ: 1.0,
       shadowFar: 10.0,
       rtSize: 1024,
-      shadow_blur: 2.8,
-      shadow_darkness: 0.75,
-      shadow_opacity: 0.35,
+      shadow_blur: 0.5,
+      shadow_blur_min: 0.1,
+      shadow_blur_max: 2.0,
+      shadow_blur_falloff: 1.0,
+      shadow_falloff: 0.5,
+      shadow_perspective_scale: 0.08,
+      shadow_perspective_scale_x: 0.08, // 좌우(폭) 퍼짐 정도 (클수록 좌우로 넓어짐)
+      shadow_perspective_scale_z: 0.08, // 위아래(높이) 퍼짐 정도 (클수록 위아래로 넓어짐)
+      shadow_darkness: 1.0,
+      shadow_opacity: 0.1,
       plane_color: '#ffffff',
       plane_opacity: 1.0
     } as MenuFloorConfig,

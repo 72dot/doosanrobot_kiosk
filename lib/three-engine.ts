@@ -1296,34 +1296,65 @@ class MenuContactShadowFloor {
   private horizontalBlurMaterial: THREE.ShaderMaterial;
   private verticalBlurMaterial: THREE.ShaderMaterial;
 
-  private blurAmount: number;
+  private blurBands: THREE.Vector4;
   private shadowOpacity: number;
-  private baseDarkness: number;
+  public readonly floorY: number;
+  public readonly perspectiveScaleX: number;
+  public readonly perspectiveScaleZ: number;
   private shadowPlaneMat: THREE.ShaderMaterial;
   private fillPlaneMat: THREE.MeshBasicMaterial;
 
-  constructor(config: MenuFloorConfig) {
+  constructor(config: MenuFloorConfig, renderer?: THREE.WebGLRenderer) {
     const floorY = Number(config.floorY ?? -9.0);
+    this.floorY = floorY;
+    const baseScale = Math.max(0, Number(config.shadow_perspective_scale ?? 0.18));
+    this.perspectiveScaleX = Math.max(0, Number(config.shadow_perspective_scale_x ?? baseScale));
+    this.perspectiveScaleZ = Math.max(0, Number(config.shadow_perspective_scale_z ?? baseScale));
     const floorSize = Number(config.floorSize ?? 150);
     const shadowWidth = Number(config.shadowWidth ?? 12.0);
     const shadowDepth = Number(config.shadowDepth ?? 22.0);
     const shadowCenterZ = Number(config.shadowCenterZ ?? 1.0);
     const shadowFar = Number(config.shadowFar ?? 10.0);
-    const RT_SIZE = Number(config.rtSize ?? 1024);
+    const RT_SIZE = Math.max(128, Number(config.rtSize ?? 1024));
 
-    this.blurAmount = Number(config.shadow_blur ?? 2.8);
+    const fallbackBlur = Number(config.shadow_blur ?? 2.8);
+    const blurMin = Math.max(0, Number(config.shadow_blur_min ?? Math.min(fallbackBlur, 0.4)));
+    const blurMax = Math.max(blurMin, Number(config.shadow_blur_max ?? Math.max(fallbackBlur, 4.5)));
+    this.blurBands = new THREE.Vector4(
+      blurMin,
+      blurMin + (blurMax - blurMin) * (1 / 3),
+      blurMin + (blurMax - blurMin) * (2 / 3),
+      blurMax
+    );
+    const shadowFalloff = Math.max(0.01, Number(config.shadow_falloff ?? 1.5));
+    const blurFalloff = Math.max(0.01, Number(config.shadow_blur_falloff ?? 1.2));
+
     const darkness = Number(config.shadow_darkness ?? 0.75);
-    this.baseDarkness = darkness;
     this.shadowOpacity = Number(config.shadow_opacity ?? 0.35);
     const planeColor = config.plane_color || '#ffffff';
     const planeOpacity = Number(config.plane_opacity ?? 1.0);
 
     this.group.position.set(0, floorY, 0);
 
-    this.renderTarget = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
+    const supportsHalfFloat = !!(
+      renderer &&
+      renderer.capabilities.isWebGL2 &&
+      (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'))
+    );
+    const rtType = supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+
+    this.renderTarget = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE, {
+      type: rtType,
+      depthBuffer: true,
+      stencilBuffer: false
+    });
     this.renderTarget.texture.generateMipmaps = false;
 
-    this.renderTargetBlur = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE);
+    this.renderTargetBlur = new THREE.WebGLRenderTarget(RT_SIZE, RT_SIZE, {
+      type: rtType,
+      depthBuffer: false,
+      stencilBuffer: false
+    });
     this.renderTargetBlur.texture.generateMipmaps = false;
 
     // 1. 화면 전체를 덮는 대형 배경 바닥면 (depthWrite: false로 DOF 배제 + Opaque 버킷 유지로 유리 투과 보장)
@@ -1344,12 +1375,13 @@ class MenuContactShadowFloor {
     this.fillPlane.receiveShadow = false;
     this.group.add(this.fillPlane);
 
-    // 2. Contact Shadow 텍스처 수용 평면 (planeOpacity >= 1.0이면 Opaque 합성 셰이더로 유리 transmission 패스에 직접 포함)
+    // 2. Contact Shadow 텍스처 수용 평면 (4-Band R+G+B+A 연속 합성 + Opaque 합성 셰이더)
     const shadowGeo = new THREE.PlaneGeometry(shadowWidth, shadowDepth).rotateX(Math.PI / 2);
     this.shadowPlaneMat = new THREE.ShaderMaterial({
       uniforms: {
         tShadow: { value: this.renderTarget.texture },
         uPlaneColor: { value: new THREE.Color(planeColor) },
+        uDarkness: { value: darkness },
         uShadowOpacity: { value: this.shadowOpacity },
         uPlaneOpacity: { value: planeOpacity }
       },
@@ -1363,14 +1395,16 @@ class MenuContactShadowFloor {
       fragmentShader: /* glsl */ `
         uniform sampler2D tShadow;
         uniform vec3 uPlaneColor;
+        uniform float uDarkness;
         uniform float uShadowOpacity;
         uniform float uPlaneOpacity;
         varying vec2 vUv;
         void main() {
-          float shadowAlpha = texture2D(tShadow, vUv).a;
+          vec4 s = texture2D(tShadow, vUv);
+          float combined = (s.r + s.g + s.b + s.a) * uDarkness;
           float edgeX = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
           float edgeY = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
-          float factor = clamp(shadowAlpha * edgeX * edgeY * uShadowOpacity, 0.0, 1.0);
+          float factor = clamp(combined * edgeX * edgeY * uShadowOpacity, 0.0, 1.0);
           if (uPlaneOpacity >= 1.0) {
             gl_FragColor = vec4(mix(uPlaneColor, vec3(0.0), factor), 1.0);
           } else {
@@ -1418,39 +1452,98 @@ class MenuContactShadowFloor {
     this.shadowCamera.layers.set(MENU_SHADOW_PROXY_LAYER);
     this.group.add(this.shadowCamera);
 
-    // 5. DepthMaterial (공용 기본 + 전환 카드 개별 페이드용)
-    this.depthMaterial = this.createDepthMaterial(darkness);
-    this.transitionDepthMaterial = this.createDepthMaterial(darkness);
+    // 5. 거리 비례 4-Band (RGBA) DepthMaterial (공용 기본 + 전환 카드 개별 페이드용)
+    this.depthMaterial = this.createDepthMaterial(shadowFalloff, blurFalloff, 1.0, floorY, this.perspectiveScaleX, this.perspectiveScaleZ);
+    this.transitionDepthMaterial = this.createDepthMaterial(shadowFalloff, blurFalloff, 1.0, floorY, this.perspectiveScaleX, this.perspectiveScaleZ);
 
-    this.horizontalBlurMaterial = new THREE.ShaderMaterial(HorizontalBlurShader);
-    this.horizontalBlurMaterial.depthTest = false;
+    this.horizontalBlurMaterial = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(contactShadowHorizontalBlurShader.uniforms),
+      vertexShader: contactShadowHorizontalBlurShader.vertexShader,
+      fragmentShader: contactShadowHorizontalBlurShader.fragmentShader,
+      transparent: false,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false
+    });
 
-    this.verticalBlurMaterial = new THREE.ShaderMaterial(VerticalBlurShader);
-    this.verticalBlurMaterial.depthTest = false;
+    this.verticalBlurMaterial = new THREE.ShaderMaterial({
+      uniforms: THREE.UniformsUtils.clone(contactShadowVerticalBlurShader.uniforms),
+      vertexShader: contactShadowVerticalBlurShader.vertexShader,
+      fragmentShader: contactShadowVerticalBlurShader.fragmentShader,
+      transparent: false,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false
+    });
   }
 
-  private createDepthMaterial(darkness: number): THREE.MeshDepthMaterial {
+  private createDepthMaterial(
+    shadowFalloff: number,
+    blurFalloff: number,
+    initialFactor: number,
+    floorY: number,
+    perspectiveScaleX: number,
+    perspectiveScaleZ: number
+  ): THREE.MeshDepthMaterial {
     const mat = new THREE.MeshDepthMaterial();
-    mat.userData.darkness = { value: darkness };
+    mat.userData.shadowFalloff = { value: shadowFalloff };
+    mat.userData.blurFalloff = { value: blurFalloff };
+    mat.userData.uFactor = { value: initialFactor };
+    mat.userData.uFloorY = { value: floorY };
+    mat.userData.uPerspectiveScaleX = { value: perspectiveScaleX };
+    mat.userData.uPerspectiveScaleZ = { value: perspectiveScaleZ };
     mat.onBeforeCompile = (shader) => {
-      shader.uniforms.darkness = mat.userData.darkness;
+      shader.uniforms.shadowFalloff = mat.userData.shadowFalloff;
+      shader.uniforms.blurFalloff = mat.userData.blurFalloff;
+      shader.uniforms.uFactor = mat.userData.uFactor;
+      shader.uniforms.uFloorY = mat.userData.uFloorY;
+      shader.uniforms.uPerspectiveScaleX = mat.userData.uPerspectiveScaleX;
+      shader.uniforms.uPerspectiveScaleZ = mat.userData.uPerspectiveScaleZ;
+      shader.vertexShader = /* glsl */ `
+        uniform float uFloorY;
+        uniform float uPerspectiveScaleX;
+        uniform float uPerspectiveScaleZ;
+        ${shader.vertexShader.replace(
+          '#include <project_vertex>',
+          `vec4 shadowWorldPos = modelMatrix * vec4( transformed, 1.0 );
+          float shadowHeight = max( 0.0, shadowWorldPos.y - uFloorY );
+          float shadowPScaleX = 1.0 + shadowHeight * uPerspectiveScaleX;
+          float shadowPScaleZ = 1.0 + shadowHeight * uPerspectiveScaleZ;
+          shadowWorldPos.x *= shadowPScaleX;
+          shadowWorldPos.z *= shadowPScaleZ;
+          vec4 mvPosition = viewMatrix * shadowWorldPos;
+          gl_Position = projectionMatrix * mvPosition;`
+        )}
+      `;
       shader.fragmentShader = /* glsl */ `
-        uniform float darkness;
+        uniform float shadowFalloff;
+        uniform float blurFalloff;
+        uniform float uFactor;
         ${shader.fragmentShader.replace(
           'gl_FragColor = vec4( vec3( 1.0 - fragCoordZ ), opacity );',
-          'gl_FragColor = vec4( vec3( 0.0 ), ( 1.0 - fragCoordZ ) * darkness );'
+          `float distNorm = clamp( fragCoordZ, 0.0, 1.0 );
+          float baseAlpha = pow( max( 0.0, 1.0 - distNorm ), shadowFalloff ) * uFactor;
+          float blurT = clamp( pow( distNorm, blurFalloff ), 0.0, 1.0 );
+          float s = blurT * 3.0;
+          float w0 = max( 0.0, 1.0 - abs( s - 0.0 ) );
+          float w1 = max( 0.0, 1.0 - abs( s - 1.0 ) );
+          float w2 = max( 0.0, 1.0 - abs( s - 2.0 ) );
+          float w3 = max( 0.0, 1.0 - abs( s - 3.0 ) );
+          gl_FragColor = vec4( baseAlpha * w0, baseAlpha * w1, baseAlpha * w2, baseAlpha * w3 );`
         )}
       `;
     };
-    mat.depthTest = false;
-    mat.depthWrite = false;
+    mat.depthTest = true;
+    mat.depthWrite = true;
+    mat.transparent = false;
+    mat.blending = THREE.NoBlending;
     mat.side = THREE.DoubleSide;
     return mat;
   }
 
   public setTransitionShadowFactor(factor: number) {
     const clamped = Math.max(0, Math.min(1, factor));
-    this.transitionDepthMaterial.userData.darkness.value = this.baseDarkness * clamped;
+    this.transitionDepthMaterial.userData.uFactor.value = clamped;
   }
 
   public setFloorColor(hex: string) {
@@ -1480,19 +1573,30 @@ class MenuContactShadowFloor {
     renderer.setClearColor(initialClearColor, initialClearAlpha);
   }
 
-  private blurShadow(renderer: THREE.WebGLRenderer, amount: number) {
+  private blurShadow(renderer: THREE.WebGLRenderer, scale: number) {
     this.blurPlane.visible = true;
+    const k = (scale * 1.25) / 256.0;
 
     this.blurPlane.material = this.horizontalBlurMaterial;
     this.horizontalBlurMaterial.uniforms.tDiffuse.value = this.renderTarget.texture;
-    this.horizontalBlurMaterial.uniforms.h.value = (amount * 1) / 256;
+    this.horizontalBlurMaterial.uniforms.hStep.value.set(
+      this.blurBands.x * k,
+      this.blurBands.y * k,
+      this.blurBands.z * k,
+      this.blurBands.w * k
+    );
 
     renderer.setRenderTarget(this.renderTargetBlur);
     renderer.render(this.blurPlane, this.blurCamera);
 
     this.blurPlane.material = this.verticalBlurMaterial;
     this.verticalBlurMaterial.uniforms.tDiffuse.value = this.renderTargetBlur.texture;
-    this.verticalBlurMaterial.uniforms.v.value = (amount * 1) / 256;
+    this.verticalBlurMaterial.uniforms.vStep.value.set(
+      this.blurBands.x * k,
+      this.blurBands.y * k,
+      this.blurBands.z * k,
+      this.blurBands.w * k
+    );
 
     renderer.setRenderTarget(this.renderTarget);
     renderer.render(this.blurPlane, this.blurCamera);
@@ -1524,9 +1628,11 @@ class MenuContactShadowFloor {
     // shadowCamera가 Layer 15(Shadow Proxy)만 보므로 overrideMaterial이나 다른 객체 숨김 없이 직접 렌더
     renderer.render(scene, this.shadowCamera);
 
-    if (this.blurAmount > 0) {
-      this.blurShadow(renderer, this.blurAmount);
-      this.blurShadow(renderer, this.blurAmount * 0.45);
+    // 3단계 캐스케이드 가우시안 블러 (4-Band 거리 가변 블러)
+    if (this.blurBands.x > 0 || this.blurBands.w > 0) {
+      this.blurShadow(renderer, 0.28);
+      this.blurShadow(renderer, 0.56);
+      this.blurShadow(renderer, 0.90);
     }
 
     renderer.setRenderTarget(prevTarget);
@@ -1574,7 +1680,7 @@ class ThreeEngine {
   menuGroup = new THREE.Group();
   helixGroup = new THREE.Group();
   menuShadowProxyGroup = new THREE.Group();
-  private menuShadowProxyGeo: THREE.BoxGeometry | null = null;
+  private menuShadowProxyGeo: THREE.BufferGeometry | null = null;
   private menuShadowProxyMat: THREE.MeshBasicMaterial | null = null;
   modelGroup = new THREE.Group();
   viewerLightGroup = new THREE.Group();
@@ -2001,7 +2107,7 @@ class ThreeEngine {
       this.menuFloor = null;
     }
     if (config && config.enabled !== false) {
-      this.menuFloor = new MenuContactShadowFloor(config);
+      this.menuFloor = new MenuContactShadowFloor(config, this.renderer);
       const isMenuVisible = useViewerStore.getState().appState === 'MENU' && !this.isIntroAnimating && !this.isFirstMenuLoad;
       this.menuFloor.group.visible = isMenuVisible;
       this.menuShadowProxyGroup.visible = isMenuVisible;
@@ -2040,6 +2146,15 @@ class ThreeEngine {
     });
   }
 
+  private applyMenuShadowProxyTransform(card: any) {
+    const proxy = card?.userData?.shadowProxy as THREE.Mesh | undefined;
+    if (!proxy) return;
+    proxy.visible = card.visible && !card.userData.suppressShadow;
+    if (!proxy.visible) return;
+    proxy.matrix.copy(card.matrixWorld);
+    proxy.matrixWorld.copy(card.matrixWorld);
+  }
+
   private syncMenuShadowProxies() {
     this.helixGroup.updateMatrixWorld(true);
     if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.helixGroup) {
@@ -2047,25 +2162,10 @@ class ThreeEngine {
     }
     const items = this.helixGroup.children;
     for (let i = 0; i < items.length; i++) {
-      const card = items[i] as any;
-      const proxy = card?.userData?.shadowProxy as THREE.Mesh | undefined;
-      if (!proxy) continue;
-      proxy.visible = card.visible && !card.userData.suppressShadow;
-      if (proxy.visible) {
-        proxy.matrix.copy(card.matrixWorld);
-        proxy.matrixWorld.copy(card.matrixWorld);
-      }
+      this.applyMenuShadowProxyTransform(items[i]);
     }
     if (this.transitionData.mesh && this.transitionData.mesh.parent !== this.helixGroup) {
-      const card = this.transitionData.mesh as any;
-      const proxy = card?.userData?.shadowProxy as THREE.Mesh | undefined;
-      if (proxy) {
-        proxy.visible = card.visible && !card.userData.suppressShadow;
-        if (proxy.visible) {
-          proxy.matrix.copy(card.matrixWorld);
-          proxy.matrixWorld.copy(card.matrixWorld);
-        }
-      }
+      this.applyMenuShadowProxyTransform(this.transitionData.mesh);
     }
   }
 
@@ -2142,10 +2242,12 @@ class ThreeEngine {
     const geometry = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 5 });
     geometry.center();
 
-    // 복제 오브젝트(Shadow Proxy) 정리 및 초경량 12-트라이앵글 BoxGeometry 공유 생성 (불투명/비가시)
+    // 복제 오브젝트(Shadow Proxy) 정리 및 유리판과 동일한 둥근 모서리 ExtrudeGeometry 공유 생성 (불투명/비가시)
     this.menuShadowProxyGroup.clear();
     if (!this.menuShadowProxyGeo) {
-      this.menuShadowProxyGeo = new THREE.BoxGeometry(panelWidth + 0.02, panelHeight + 0.02, 0.03);
+      const proxyGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.01, bevelEnabled: true, bevelThickness: 0.01, bevelSize: 0.01, bevelSegments: 3 });
+      proxyGeo.center();
+      this.menuShadowProxyGeo = proxyGeo;
     }
     const defaultProxyMat = this.getDefaultShadowProxyMaterial();
     const posAttribute = geometry.attributes.position; const uvAttribute = geometry.attributes.uv;

@@ -11,17 +11,14 @@ interface KeycapProps {
 
 const Keycap = ({ hand, icon }: KeycapProps) => (
   <div className="inline-flex items-center gap-0 py-0 my-[-2px]">
-    <span className="w-[18px] h-[18px] flex items-center justify-center bg-[#00a141] text-[#ffffff] text-[10px] sm:text-[11px] font-black rounded-[0.3rem] shrink-0">
+    <span className="w-[18px] h-[18px] flex items-center justify-center bg-[var(--color1)] text-[var(--color3)] text-[10px] sm:text-[11px] font-black rounded-[0.3rem] shrink-0">
       {hand}
     </span>
     <img
       src={`https://72dot.com/viewer/img/${icon}.svg`}
       alt={`${hand} hand ${icon}`}
-      style={{
-        filter: 'invert(35%) sepia(94%) saturate(329%) hue-rotate(74deg) brightness(96%) contrast(83%)'
-      }}
       className={clsx(
-        "w-8 h-8 sm:w-9 sm:h-9 object-contain select-none pointer-events-none shrink-0",
+        "icon-hd-green w-8 h-8 sm:w-9 sm:h-9 object-contain select-none pointer-events-none shrink-0",
         hand === 'R' && "scale-x-[-1]"
       )}
     />
@@ -38,14 +35,14 @@ interface WidgetRowProps {
 const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => (
   <div
     className={clsx(
-      "bg-[#f4f6f8] hover:bg-[#edf0f4] transition-colors rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between shadow-xs",
+      "bg-surface-muted hover:bg-surface-muted-hover transition-colors rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between shadow-xs",
       isCompact ? "px-3.5 py-2.5 gap-2.5" : "px-4 py-3 gap-3"
     )}
   >
     {/* Left: Badge */}
     <div className="flex items-center gap-2.5 sm:w-28 shrink-0">
-      <span className="w-2 h-2 rounded-full bg-[#00a141] shrink-0" />
-      <span className="text-xs sm:text-sm font-black tracking-wider text-[#1e242c] uppercase inline-flex items-center gap-1">
+      <span className="w-2 h-2 rounded-full bg-hd-primary shrink-0" />
+      <span className="text-xs sm:text-sm font-black tracking-wider text-ink-dark uppercase inline-flex items-center gap-1">
         {badge}
       </span>
     </div>
@@ -54,7 +51,7 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
     <div className="flex items-center gap-1.5 shrink-0">{keys}</div>
 
     {/* Right: Description */}
-    <div className="text-xs sm:text-sm font-normal text-[#6b7280] flex items-center sm:justify-end flex-1 break-keep leading-snug sm:text-right">
+    <div className="text-xs sm:text-sm font-normal text-[var(--color4)] flex items-center sm:justify-end flex-1 break-keep leading-snug sm:text-right">
       {desc}
     </div>
   </div>
@@ -69,14 +66,14 @@ interface CardHeaderProps {
 const CardHeader = ({ num, title, subtitle }: CardHeaderProps) => (
   <div className="flex items-center justify-between mb-4">
     <div className="flex items-center gap-3">
-      <div className="w-9 h-9 rounded-xl bg-[#00a141] flex items-center justify-center text-white font-black text-sm">
+      <div className="w-9 h-9 rounded-xl bg-[var(--color1)] flex items-center justify-center text-white font-black text-sm">
         {num}
       </div>
       <div>
-        <h3 className="text-lg font-black tracking-tight text-[#0f2f82] flex items-center gap-2">
+        <h3 className="text-lg font-black tracking-tight text-[var(--color6)] flex items-center gap-2">
           {title}
           {subtitle && (
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-[#f4f6f8] text-[#6b7280]">
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-surface-muted text-[var(--color4)]">
               {subtitle}
             </span>
           )}
@@ -89,7 +86,7 @@ const CardHeader = ({ num, title, subtitle }: CardHeaderProps) => (
 const SectionDivider = ({ title }: { title: string }) => (
   <div className="flex items-center gap-3 mb-2.5 px-2">
     <div className="flex-1 h-[1px] bg-gray-200" />
-    <span className="text-[11px] font-bold text-[#6b7280] uppercase tracking-wider px-1">
+    <span className="text-[11px] font-bold text-[var(--color4)] uppercase tracking-wider px-1">
       {title}
     </span>
     <div className="flex-1 h-[1px] bg-gray-200" />
@@ -133,21 +130,15 @@ export function Overlay() {
         {/* Top Widget Style Header Section */}
         <header className="w-full mb-6 sm:mb-8 flex flex-col sm:flex-row items-center justify-between gap-4 px-2 sm:px-4">
           <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-white shadow-[0_10px_24px_-8px_rgba(18,28,45,0.06)] flex items-center justify-center text-[#00a141] shrink-0 border border-gray-100">
+            <div className="w-14 h-14 rounded-2xl bg-white shadow-[0_10px_24px_-8px_rgba(18,28,45,0.06)] flex items-center justify-center text-[var(--color1)] shrink-0 border border-gray-100">
               <span className="material-symbols-outlined !text-[2.6rem] font-semibold leading-none">question_mark</span>
             </div>
             <div className="flex flex-col text-left">
               <div className="flex items-center gap-2">
-                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-[#0f2f82]">
-                  How to <span className="text-[#00a141]">Use</span>
-                </h2>
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-[#00a141]/10 text-[#00a141]">
-                  Kiosk Guide
-                </span>
+                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-[var(--color6)]">How to Use</h2>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-[var(--color1)]/10 text-[var(--color1)]">Kiosk Guide</span>
               </div>
-              <p className="text-xs sm:text-sm text-[#6b7280] font-medium">
-                HD Hyundai Robotics : Hand Gesture Interaction System
-              </p>
+              <p className="text-xs sm:text-sm text-[var(--color4)] font-medium">HD Hyundai Robotics : Hand Gesture Interaction System</p>
             </div>
           </div>
         </header>
@@ -169,7 +160,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_open" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
@@ -180,7 +171,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_pinch" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_pinch" />
                       </div>
                     }
@@ -197,7 +188,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_vsign" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">&amp;</span>
+                        <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">&amp;</span>
                         <Keycap hand="R" icon="hands_vsign" />
                       </div>
                     }
@@ -227,7 +218,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_fist" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_fist" />
                       </div>
                     }
@@ -255,7 +246,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_open" />
-                        <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
@@ -282,7 +273,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_fist" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">&amp;</span>
+                          <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">&amp;</span>
                           <Keycap hand="R" icon="hands_fist" />
                         </div>
                       }
@@ -343,7 +334,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_pinch" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
+                          <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">or</span>
                           <Keycap hand="R" icon="hands_pinch" />
                         </div>
                       }
@@ -355,7 +346,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_point" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">or</span>
+                          <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">or</span>
                           <Keycap hand="R" icon="hands_point" />
                         </div>
                       }
@@ -395,7 +386,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_thumb" />
-                          <span className="text-[11px] text-[#6b7280] font-semibold pl-0.5 pr-[10px]">&amp;</span>
+                          <span className="text-[11px] text-[var(--color4)] font-semibold pl-0.5 pr-[10px]">&amp;</span>
                           <Keycap hand="R" icon="hands_thumb" />
                         </div>
                       }

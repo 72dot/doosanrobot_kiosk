@@ -13,6 +13,22 @@
     font-style: normal;
 }
 
+@theme inline {
+    --color-hd-primary: var(--color1);
+    --color-hd-primary-dark: #008a37;
+    --color-hd-primary-deep: #006828;
+    --color-hd-secondary: var(--color2);
+    --color-hd-bg: var(--color3);
+    --color-hd-gray: var(--color4);
+    --color-hd-light: var(--color5);
+    --color-hd-blue: var(--color6);
+    --color-status-error: #ff453a;
+    --color-status-warn: #ff9f0a;
+    --color-surface-muted: #f4f6f8;
+    --color-surface-muted-hover: #edf0f4;
+    --color-ink-dark: #1e242c;
+}
+
 :root {
     /* Tailwind v4 Config */
     --color-hd-primary: var(--color1);
@@ -20,6 +36,7 @@
     --color-hd-bg: var(--color3);
     --color-hd-gray: var(--color4);
     --color-hd-light: var(--color5);
+    --color-hd-blue: var(--color6);
     --shadow-glass: rgba(0, 0, 0, 0.1) 0px 8px 32px, rgba(255, 255, 255, 0.5) 0px 1px 0px inset;
     /* Standard CSS Variables */
     --color1: #00a141;
@@ -27,6 +44,26 @@
     --color3: #ffffff;
     --color4: #999;
     --color5: #ccfdd1;
+    --color6: #0f2f82;
+}
+
+.glass-panel-warm {
+    background: linear-gradient(135deg, rgba(255, 240, 235, 0.3) 0%, rgba(255, 255, 255, 0.2) 50%, rgba(245, 235, 255, 0.3) 100%);
+    backdrop-filter: blur(10px) saturate(1.2);
+}
+
+.glass-panel-green {
+    background: linear-gradient(135deg, rgba(255, 255, 255, 0.72) 0%, rgba(240, 248, 244, 0.65) 100%);
+    backdrop-filter: blur(12px) saturate(1.2);
+}
+
+.glass-panel-cool {
+    background: linear-gradient(135deg, rgba(235, 245, 255, 0.3) 0%, rgba(255, 255, 255, 0.2) 50%, rgba(235, 255, 245, 0.3) 100%);
+    backdrop-filter: blur(10px) saturate(1.2);
+}
+
+.icon-hd-green {
+    filter: invert(35%) sepia(94%) saturate(329%) hue-rotate(74deg) brightness(96%) contrast(83%);
 }
 
 body {

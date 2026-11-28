@@ -7,7 +7,7 @@ export const metadata: Metadata = {
   title: "HD HYUNDAI ROBOTICS | ROBOT GALLERY",
   description: "HD Hyundai Robotics : Hand Gesture Interaction System",
   icons: {
-    icon: "/img/hdrobotics_symbol.svg",
+    icon: "https://72dot.com/viewer/img/hdrobotics_symbol.svg",
   },
 };
 

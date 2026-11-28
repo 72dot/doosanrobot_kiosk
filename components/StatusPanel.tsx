@@ -148,8 +148,7 @@ export function StatusPanel() {
 
   return (
     <>
-      <div id="robot-values" className="absolute bottom-[30px] left-[30px] text-[var(--color1)] text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)]" 
-           style={{ background: 'linear-gradient(135deg, rgba(255, 240, 235, 0.3) 0%, rgba(255, 255, 255, 0.2) 50%, rgba(245, 235, 255, 0.3) 100%)', backdropFilter: 'blur(10px) saturate(1.2)' }}>
+      <div id="robot-values" className="glass-panel-warm absolute bottom-[30px] left-[30px] text-hd-primary text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)]">
         
         {appState === 'VIEWER' && (
           <>
@@ -164,30 +163,22 @@ export function StatusPanel() {
               <div><span className="label text-[var(--color4)] mr-[5px]">PARTS</span><span ref={partRef}>Ready</span></div>
               <div>
                 <span 
-                  className="px-[7px] py-[1.5px] rounded-[4px] font-bold text-[0.65rem] tracking-wider flex items-center gap-[4.5px] transition-all duration-200"
-                  style={{
-                    width: 'fit-content',
-                    backgroundColor: robotStatus === 'COLLISION' 
-                      ? 'rgba(255, 59, 48, 0.22)' 
-                      : (robotStatus === 'LIMIT' ? 'rgba(255, 159, 10, 0.22)' : 'rgba(0, 161, 65, 0.22)'),
-                    color: robotStatus === 'COLLISION' 
-                      ? '#ff453a' 
-                      : (robotStatus === 'LIMIT' ? '#ff9f0a' : '#00a141'),
-                    border: `1px solid ${robotStatus === 'COLLISION' 
-                      ? 'rgba(255, 69, 58, 0.6)' 
-                      : (robotStatus === 'LIMIT' ? 'rgba(255, 159, 10, 0.6)' : 'rgba(0, 161, 65, 0.6)')}`
-                  }}
+                  className={`w-fit px-[7px] py-[1.5px] rounded-[4px] font-bold text-[0.65rem] tracking-wider flex items-center gap-[4.5px] transition-all duration-200 border ${
+                    robotStatus === 'COLLISION'
+                      ? 'bg-status-error/22 text-status-error border-status-error/60'
+                      : robotStatus === 'LIMIT'
+                        ? 'bg-status-warn/22 text-status-warn border-status-warn/60'
+                        : 'bg-hd-primary/22 text-hd-primary border-hd-primary/60'
+                  }`}
                 >
                   <span 
-                    className="w-[5px] h-[5px] rounded-full inline-block"
-                    style={{
-                      backgroundColor: robotStatus === 'COLLISION' 
-                        ? '#ff453a' 
-                        : (robotStatus === 'LIMIT' ? '#ff9f0a' : '#00a141'),
-                      boxShadow: `0 0 6px ${robotStatus === 'COLLISION' 
-                        ? '#ff453a' 
-                        : (robotStatus === 'LIMIT' ? '#ff9f0a' : '#00a141')}`
-                    }}
+                    className={`w-[5px] h-[5px] rounded-full inline-block ${
+                      robotStatus === 'COLLISION'
+                        ? 'bg-status-error shadow-[0_0_6px_var(--color-status-error)]'
+                        : robotStatus === 'LIMIT'
+                          ? 'bg-status-warn shadow-[0_0_6px_var(--color-status-warn)]'
+                          : 'bg-hd-primary shadow-[0_0_6px_var(--color-hd-primary)]'
+                    }`}
                   />
                   {robotStatus}
                 </span>
@@ -201,11 +192,11 @@ export function StatusPanel() {
             <div><span className="label text-[var(--color4)] mr-[5px]">ACTION</span><span ref={modeRef}>Ready</span></div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">L <span className="material-symbols-outlined flip">hand_gesture</span></span>
-              <span ref={leftRef} style={{color:'#00a141', fontSize:'0.65rem'}}>None</span>
+              <span ref={leftRef} className="text-hd-primary text-[0.65rem]">None</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">R <span className="material-symbols-outlined">hand_gesture</span></span>
-              <span ref={rightRef} style={{color:'#00a141', fontSize:'0.65rem'}}>None</span>
+              <span ref={rightRef} className="text-hd-primary text-[0.65rem]">None</span>
             </div>
         </div>
       </div>
@@ -226,8 +217,7 @@ export function StatusPanel() {
       {appState === 'VIEWER' && isJointHudOpen && jointList.length > 0 && (
         <div
           id="joint-status-hud"
-          className="absolute top-[108px] right-[30px] text-[var(--color1)] text-[.7rem] p-[12px] pointer-events-auto z-[101] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.12),_inset_0_1px_0_rgba(255,255,255,0.5)]"
-          style={{ background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.72) 0%, rgba(240, 248, 244, 0.65) 100%)', backdropFilter: 'blur(12px) saturate(1.2)' }}
+          className="glass-panel-green absolute top-[108px] right-[30px] text-hd-primary text-[.7rem] p-[12px] pointer-events-auto z-[101] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.12),_inset_0_1px_0_rgba(255,255,255,0.5)]"
         >
           <span className="panel-section-title text-[var(--color4)] mb-[8px] border-b border-[rgba(180,180,180,.5)] pb-[5px] flex justify-between items-center font-bold">
             <span className="font-bold">JOINT ANGLES &amp; CALIBRATOR</span>
@@ -264,7 +254,7 @@ export function StatusPanel() {
                     ) : t.isLimitReached ? (
                       <span className="text-amber-600 font-bold">각도제한</span>
                     ) : (
-                      <span className="text-[#008a17] font-bold">정상</span>
+                      <span className="text-hd-primary-dark font-bold">정상</span>
                     )}
                   </div>
                   <div className="flex justify-between items-center mt-[2px] text-[0.68rem]">
@@ -275,7 +265,7 @@ export function StatusPanel() {
                     <>
                       <div className="h-[4px] bg-black/10 rounded-full my-[4px] overflow-hidden">
                         <div
-                          className={`h-full transition-all duration-75 ${t.isColliding ? 'bg-red-500' : t.isLimitReached ? 'bg-amber-500' : 'bg-[#00a141]'}`}
+                          className={`h-full transition-all duration-75 ${t.isColliding ? 'bg-red-500' : t.isLimitReached ? 'bg-amber-500' : 'bg-hd-primary'}`}
                           style={{ width: `${pct}%` }}
                         />
                       </div>
@@ -309,7 +299,7 @@ export function StatusPanel() {
             <button
               type="button"
               onClick={handleToggleBvh}
-              className={`py-[5px] rounded-[5px] font-bold text-[0.66rem] border cursor-pointer ${bvhEnabled ? 'bg-[#00a141]/20 border-[#00a141] text-[#006828]' : 'bg-black/5 border-black/20 text-[var(--color4)]'}`}
+              className={`py-[5px] rounded-[5px] font-bold text-[0.66rem] border cursor-pointer ${bvhEnabled ? 'bg-hd-primary/20 border-hd-primary text-hd-primary-deep' : 'bg-black/5 border-black/20 text-[var(--color4)]'}`}
             >
               BVH 물리충돌: {bvhEnabled ? 'ON' : 'OFF'}
             </button>
@@ -333,7 +323,7 @@ export function StatusPanel() {
             <button
               type="button"
               onClick={handleCopyJson}
-              className="py-[6px] rounded-[5px] bg-[#00a141] hover:bg-[#008a37] text-white font-bold text-[0.66rem] cursor-pointer"
+              className="py-[6px] rounded-[5px] bg-hd-primary hover:bg-hd-primary-dark text-white font-bold text-[0.66rem] cursor-pointer"
             >
               슬림 JSON 복사
             </button>
@@ -343,8 +333,7 @@ export function StatusPanel() {
 
       {/* 우측 하단 렌더링 성능 모니터링 창 (R 키로 토글, 기본값: 숨김) */}
       {isRenderStatusOpen && renderStats && (
-        <div id="render-status" className="absolute bottom-[30px] right-[30px] text-[var(--color1)] text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)] animate-fade-in"
-             style={{ background: 'linear-gradient(135deg, rgba(235, 245, 255, 0.3) 0%, rgba(255, 255, 255, 0.2) 50%, rgba(235, 255, 245, 0.3) 100%)', backdropFilter: 'blur(10px) saturate(1.2)' }}>
+        <div id="render-status" className="glass-panel-cool absolute bottom-[30px] right-[30px] text-hd-primary text-[.7rem] p-[10px] pointer-events-none z-[100] w-[360px] rounded-[10px] border border-white/30 shadow-[0_8px_32px_rgba(0,0,0,0.1),_inset_0_1px_0_rgba(255,255,255,0.5)] animate-fade-in">
           <span className="panel-section-title text-[var(--color4)] mb-[5px] border-b border-[rgba(180,180,180,.5)] pb-[5px] flex justify-between items-center font-bold">
             <span className="font-bold">RENDER STATUS</span>
             <span className="text-[0.6rem] text-[var(--color4)]/80 font-normal">Toggle [R]</span>
@@ -352,7 +341,7 @@ export function StatusPanel() {
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">FPS</span>
-              <span className={`${renderStats.fps >= 50 ? 'text-[#00a141]' : renderStats.fps >= 30 ? 'text-amber-500' : 'text-red-500'}`}>
+              <span className={`${renderStats.fps >= 50 ? 'text-hd-primary' : renderStats.fps >= 30 ? 'text-amber-500' : 'text-red-500'}`}>
                 {renderStats.fps}
               </span> FPS
             </div>
@@ -364,7 +353,7 @@ export function StatusPanel() {
           <div className="grid grid-cols-2 gap-[5px] mb-[6px]">
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Triangles</span>
-              <span className="text-[#00a141]">{renderStats.triangles.toLocaleString()}</span>
+              <span className="text-hd-primary">{renderStats.triangles.toLocaleString()}</span>
             </div>
             <div>
               <span className="label text-[var(--color4)] mr-[5px]">Vertices</span>

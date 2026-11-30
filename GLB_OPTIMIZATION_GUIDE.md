@@ -46,6 +46,14 @@ mkdir -p output && for f in *.glb; do
 done
 
 
+** 모델이 정교하지 못해서, 위 방법으로 너무 거칠게 매시가 변하면, 아래 명령어
+
+for f in *.glb; do
+  echo "Compressing (Draco): $f"
+  npx @gltf-transform/cli draco "$f" "opt_$f"
+done
+
+
 ## 4. 파라미터 세부 조절 가이드
 부품의 형태나 크기에 따라 `--ratio`와 `--error` 값을 아래 표를 기준으로 미세 조절합니다.
 

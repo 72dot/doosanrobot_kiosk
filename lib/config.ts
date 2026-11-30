@@ -83,6 +83,16 @@ export interface StatusHudConfig {
   allowHotkeyToggle: boolean;
 }
 
+export interface LedConfig {
+  enabled: boolean;
+  color?: string;
+  offColor?: string;
+  emissiveIntensity: number;
+  minIntensity: number;
+  blinkPeriod: number;
+  blinkMode: 'smooth' | 'step';
+}
+
 export interface GlassMaterialProps {
   roughness: number;
   metalness: number;
@@ -241,6 +251,16 @@ export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
   allowHotkeyToggle: false
 };
 
+export const DEFAULT_LED_CONFIG: LedConfig = {
+  enabled: true,
+  color: '#00f0ff',
+  offColor: '#c8c8c8',
+  emissiveIntensity: 1.5,
+  minIntensity: 0.0,
+  blinkPeriod: 1.0,
+  blinkMode: 'smooth'
+};
+
 export const DEFAULT_BASE_PLATE_CONFIG: BasePlateConfig = {
   enabled: true,
   target: "base_joint",
@@ -388,6 +408,7 @@ export const VIEWER_CONFIG = {
       enabled: true,
       duration: 0.2,
       mode: 'mild'
-    }
+    },
+    led: { ...DEFAULT_LED_CONFIG }
   }
 };

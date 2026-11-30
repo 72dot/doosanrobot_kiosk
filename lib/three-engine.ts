@@ -23,6 +23,8 @@ import {
   DEFAULT_BASE_PLATE_CONFIG,
   DEFAULT_CABLES_CONFIG,
   DEFAULT_COLLISION_CONFIG,
+  DEFAULT_LED_CONFIG,
+  LedConfig,
   CablesConfig,
   CableItemConfig,
   JointConfigItem,
@@ -1682,6 +1684,11 @@ class ThreeEngine {
   menuShadowProxyGroup = new THREE.Group();
   private menuShadowProxyGeo: THREE.BufferGeometry | null = null;
   private menuShadowProxyMat: THREE.MeshBasicMaterial | null = null;
+  private ledMaterials: (THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial)[] = [];
+  private catalogLedConfig: Partial<LedConfig> = {};
+  private activeLedConfig: LedConfig = { ...DEFAULT_LED_CONFIG };
+  private _ledOffColor = new THREE.Color('#c8c8c8');
+  private _ledBlackColor = new THREE.Color(0x000000);
   modelGroup = new THREE.Group();
   viewerLightGroup = new THREE.Group();
   menuLightGroup = new THREE.Group();
@@ -2217,6 +2224,10 @@ class ThreeEngine {
             VIEWER_CONFIG.visuals.menu_floor = Object.assign(VIEWER_CONFIG.visuals.menu_floor || {}, contactShadowConf);
             this.syncMenuFloorConfig(VIEWER_CONFIG.visuals.menu_floor);
           }
+          if (s.led) {
+            this.catalogLedConfig = { ...s.led };
+            (VIEWER_CONFIG.visuals as any).led = Object.assign((VIEWER_CONFIG.visuals as any).led || { ...DEFAULT_LED_CONFIG }, s.led);
+          }
         }
       }
       this.CATALOG_DATA = robotList.map((item: any, index: number) => ({ ...item, no: String(index + 1).padStart(2, '0') }));
@@ -2489,6 +2500,7 @@ class ThreeEngine {
     }
 
     VIEWER_CONFIG.visuals.base_plate = { ...DEFAULT_BASE_PLATE_CONFIG };
+    (VIEWER_CONFIG.visuals as any).led = { ...DEFAULT_LED_CONFIG, ...this.catalogLedConfig };
     if (data.visuals) {
       if (data.visuals.base_plate) Object.assign(VIEWER_CONFIG.visuals.base_plate, data.visuals.base_plate);
       if (data.visuals.joint_rings) Object.assign(VIEWER_CONFIG.visuals.joint_rings, data.visuals.joint_rings);
@@ -2496,6 +2508,7 @@ class ThreeEngine {
       if (data.visuals.cables) Object.assign(VIEWER_CONFIG.visuals.cables, data.visuals.cables);
       if (data.visuals.collision) Object.assign(VIEWER_CONFIG.visuals.collision, data.visuals.collision);
       if (data.visuals.status_hud) Object.assign(VIEWER_CONFIG.visuals.status_hud, data.visuals.status_hud);
+      if (data.visuals.led) Object.assign((VIEWER_CONFIG.visuals as any).led, data.visuals.led);
     }
     if (data.cables) {
       Object.assign(VIEWER_CONFIG.visuals.cables, data.cables);
@@ -3362,6 +3375,15 @@ class ThreeEngine {
             this.createJointRing(foundObj, jointDef.id, visuals.joint_rings);
           }
         });
+        const targetModelFile = specificFile || VIEWER_CONFIG.modelFile;
+        const catalogRobot = this.CATALOG_DATA.find((item: any) => item.file === targetModelFile || item.model === targetModelFile);
+        this.activeLedConfig = {
+          ...DEFAULT_LED_CONFIG,
+          ...this.catalogLedConfig,
+          ...((VIEWER_CONFIG.visuals as any).led || {}),
+          ...(catalogRobot?.led || {})
+        };
+        const ledConf = this.activeLedConfig;
         model.traverse((m: any) => {
           if (m.isMesh) {
             if (m.name && m.name.startsWith('base_plate')) return;
@@ -3369,6 +3391,27 @@ class ThreeEngine {
               m.material = Array.isArray(m.material)
                 ? m.material.map((mat: any) => mat.clone())
                 : m.material.clone();
+            }
+            const isLedMesh = (m.name || '').toLowerCase().endsWith('_led');
+            if (isLedMesh && ledConf.enabled !== false && m.material) {
+              const mats = Array.isArray(m.material) ? m.material : [m.material];
+              mats.forEach((mat: any) => {
+                if (mat && (mat.isMeshStandardMaterial || mat.isMeshPhysicalMaterial)) {
+                  mat.toneMapped = false;
+                  mat.emissiveIntensity = Number(ledConf.emissiveIntensity ?? 1.5);
+                  const offColorHex = ledConf.offColor || '#c8c8c8';
+                  if (ledConf.color && mat.emissive) {
+                    mat.emissive.set(ledConf.color);
+                    if (mat.color) mat.color.set(offColorHex);
+                  } else if (mat.emissive && mat.emissive.getHex() === 0x000000 && mat.color) {
+                    mat.emissive.copy(mat.color);
+                    mat.color.set(offColorHex);
+                  }
+                  mat.userData = { ...(mat.userData || {}), isLedMaterial: true };
+                  mat.needsUpdate = true;
+                  this.ledMaterials.push(mat);
+                }
+              });
             }
             if (m.geometry.type === 'TorusGeometry' || m.material.type === 'ShaderMaterial' || m.material.wireframe) {
               m.castShadow = false;
@@ -3516,6 +3559,7 @@ class ThreeEngine {
       this.modelGroup.rotation.z += (state.targetRotationZ - this.modelGroup.rotation.z) * 0.05;
 
       this.updateJointAnimations();
+      this.updateLedBlink();
       this.updateDynamicHoses();
       this.updateSelectionFades(delta);
 
@@ -3659,6 +3703,29 @@ class ThreeEngine {
     };
   }
 
+  private updateLedBlink() {
+    if (this.ledMaterials.length === 0) return;
+    const ledConf = this.activeLedConfig;
+    if (ledConf.enabled === false) return;
+    const maxIntensity = Number(ledConf.emissiveIntensity ?? 1.5);
+    const minIntensity = Number(ledConf.minIntensity ?? 0.0);
+    const period = Math.max(0.05, Number(ledConf.blinkPeriod ?? 1.0));
+    const t = (performance.now() * 0.001) % period;
+    const phase = (t / period) * Math.PI * 2;
+    const factor = ledConf.blinkMode === 'step'
+      ? (t < period * 0.5 ? 1.0 : 0.0)
+      : 0.5 * (1 - Math.cos(phase));
+    const intensity = minIntensity + (maxIntensity - minIntensity) * factor;
+    this._ledOffColor.set(ledConf.offColor || '#c8c8c8');
+    for (let i = 0; i < this.ledMaterials.length; i++) {
+      const mat = this.ledMaterials[i];
+      mat.emissiveIntensity = intensity;
+      if (mat.color) {
+        mat.color.copy(this._ledOffColor).lerp(this._ledBlackColor, factor);
+      }
+    }
+  }
+
   updateJointAnimations() {
     const now = performance.now();
     this.JOINT_CONFIG.forEach(jointDef => {
@@ -3742,12 +3809,12 @@ class ThreeEngine {
         }
       } else if (Array.isArray(mesh.material)) {
         mesh.material.forEach((mat: any) => {
-          if (mat?.emissive) {
+          if (mat?.emissive && !mat?.userData?.isLedMaterial) {
             mat.emissive.copy(this._tempSelectionColor);
             mat.emissiveIntensity = 1.0;
           }
         });
-      } else if (mesh.material?.emissive) {
+      } else if (mesh.material?.emissive && !mesh.material?.userData?.isLedMaterial) {
         mesh.material.emissive.copy(this._tempSelectionColor);
         mesh.material.emissiveIntensity = 1.0;
       }
@@ -3758,8 +3825,10 @@ class ThreeEngine {
             const sideMat = mesh.material[1];
             if (sideMat?.emissive) sideMat.emissive.set(0x000000);
           } else if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((mat: any) => { if (mat?.emissive) mat.emissive.set(0x000000); });
-          } else if (mesh.material?.emissive) {
+            mesh.material.forEach((mat: any) => {
+              if (mat?.emissive && !mat?.userData?.isLedMaterial) mat.emissive.set(0x000000);
+            });
+          } else if (mesh.material?.emissive && !mesh.material?.userData?.isLedMaterial) {
             mesh.material.emissive.set(0x000000);
           }
         }
@@ -4365,6 +4434,7 @@ class ThreeEngine {
     }
     this.dynamicHoses.forEach(h => h.dispose());
     this.dynamicHoses = [];
+    this.ledMaterials = [];
     if (this.contactShadowFloor) {
       this.contactShadowFloor.dispose();
       this.contactShadowFloor = null;

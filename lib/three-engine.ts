@@ -2562,14 +2562,6 @@ class ThreeEngine {
             joint.id = String(joint.id);
             if (!joint.id.endsWith('_joint')) joint.id = `${joint.id}_joint`;
           }
-          // 5축(hand_joint)의 h_lim이 360 이상(limits: [-360, 360])인 경우 1축(lower_joint)과 동일하게 제한없음(null)으로 처리
-          if (
-            joint.id === 'hand_joint' &&
-            (Number(rawData?.variables?.h_lim) >= 360 ||
-              (Array.isArray(joint.limits) && Number(joint.limits[0]) <= -360 && Number(joint.limits[1]) >= 360))
-          ) {
-            joint.limits = null;
-          }
           const rules: JointConstraintRule[] = [];
           if (joint.constraint && joint.constraint.target !== undefined) {
             joint.constraint.target = this.normalizeConstraintTargetExpr(String(joint.constraint.target));
@@ -4781,9 +4773,7 @@ class ThreeEngine {
     const hLim = Math.round(
       hTele?.baseLimits
         ? Math.max(Math.abs(hTele.baseLimits[0]), Math.abs(hTele.baseLimits[1]))
-        : (Number(this.rawConfigVariables?.h_lim) >= 360
-          ? 360
-          : Math.max(Math.abs(hTele?.recordedMin ?? -90), Math.abs(hTele?.recordedMax ?? 90), 90))
+        : Math.max(Math.abs(hTele?.recordedMin ?? -90), Math.abs(hTele?.recordedMax ?? 90), 90)
     );
 
     const slimJson = {

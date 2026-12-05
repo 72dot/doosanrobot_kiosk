@@ -1,4 +1,4 @@
-import { threeEngine } from './three-engine';
+import { threeEngine, resolveCssColor } from './three-engine';
 import { mediaPipeEngine } from './mediapipe-engine';
 import { useViewerStore } from '../store/useViewerStore';
 import { VIEWER_CONFIG } from './config';
@@ -33,7 +33,11 @@ export class AppController {
     animationFrameId: number | null = null;
 
     hexToRgba(hex: string, alpha: number) {
-        const cleanHex = hex.replace('#', '');
+        const resolved = resolveCssColor(hex, '#ffffff');
+        let cleanHex = resolved.replace('#', '');
+        if (cleanHex.length === 3) {
+            cleanHex = cleanHex.split('').map(c => c + c).join('');
+        }
         return `rgba(${parseInt(cleanHex.substring(0, 2), 16)}, ${parseInt(cleanHex.substring(2, 4), 16)}, ${parseInt(cleanHex.substring(4, 6), 16)}, ${alpha})`;
     }
 

@@ -27,9 +27,9 @@ export function Header() {
   }, [appState, isLoadingVisible]);
 
   return (
-    <div id="hdrobotics-logo" className="absolute top-0 left-[30px] flex items-center h-[100px] pointer-events-none z-[100]">
-      <img src={`${ASSETS_BASE_URL}img/hdrobotics_logo.svg`} alt="Logo" className="h-[40px]" />
-      <span ref={titleRef} id="model-title" className="mt-[2px] mb-[-2px] ml-[20px] text-[2.2rem] font-bold text-[var(--color1)]"></span>
+    <div id="doosan-logo" className="absolute top-0 left-[30px] flex items-center h-[100px] pointer-events-none z-[100]">
+      <img src={`${ASSETS_BASE_URL}img/doosan_logo.svg`} alt="Logo" className="h-[20px]" />
+      <span ref={titleRef} id="model-title" className="mt-[4px] ml-[20px] text-[2.2rem] font-bold text-doosan-primary"></span>
     </div>
   );
 }

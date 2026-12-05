@@ -22,11 +22,14 @@ import {
   ASSETS_BASE_URL,
   DEFAULT_BASE_PLATE_CONFIG,
   DEFAULT_CABLES_CONFIG,
+  DEFAULT_PISTONS_CONFIG,
   DEFAULT_COLLISION_CONFIG,
   DEFAULT_LED_CONFIG,
   LedConfig,
   CablesConfig,
   CableItemConfig,
+  PistonsConfig,
+  PistonItemConfig,
   JointConfigItem,
   JointConstraintRule,
   JointTelemetry,
@@ -35,6 +38,9 @@ import {
 import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
 import { useViewerStore } from '../store/useViewerStore';
 import { handEngine } from './hand-engine';
+import { resolveCssColor } from './color-utils';
+
+export { resolveCssColor };
 
 const toRad = (deg: number) => deg * (Math.PI / 180);
 const toDeg = (rad: number) => rad * (180 / Math.PI);
@@ -702,6 +708,104 @@ class HighPerfDynamicHose {
   }
 }
 
+/**
+ * 슬라이더-크랭크 / 텔레스코픽 유압 피스톤 동축 추적 링크
+ * - 초기 0° 자세(Rest Pose)에서 두 앵커(Plain Axes)의 원점을 잇는 벡터를 기준으로 삼아,
+ *   매 프레임 각 앵커의 부모 로컬 공간에서 최단 회전 쿼터니언(setFromUnitVectors)을 적용한다.
+ * - lookAt() 대비 glTF 축 변환 오차, 롤(Roll) 뒤틀림, 180° 플립이 발생하지 않는다.
+ */
+class DynamicPistonLink {
+  public readonly id: string;
+  private readonly anchorA: THREE.Object3D;
+  private readonly anchorB: THREE.Object3D;
+  private readonly restQuatA = new THREE.Quaternion();
+  private readonly restQuatB = new THREE.Quaternion();
+  private readonly restDirA = new THREE.Vector3();
+  private readonly restDirB = new THREE.Vector3();
+  private readonly valid: boolean;
+
+  private readonly _worldPosA = new THREE.Vector3();
+  private readonly _worldPosB = new THREE.Vector3();
+  private readonly _invParent = new THREE.Matrix4();
+  private readonly _targetLocal = new THREE.Vector3();
+  private readonly _currDir = new THREE.Vector3();
+  private readonly _deltaQuat = new THREE.Quaternion();
+
+  constructor(options: { id: string; anchorA: THREE.Object3D; anchorB: THREE.Object3D }) {
+    this.id = options.id;
+    this.anchorA = options.anchorA;
+    this.anchorB = options.anchorB;
+
+    const parentA = this.anchorA.parent;
+    const parentB = this.anchorB.parent;
+    if (!parentA || !parentB) {
+      this.valid = false;
+      return;
+    }
+
+    parentA.updateWorldMatrix(true, false);
+    parentB.updateWorldMatrix(true, false);
+
+    this.restQuatA.copy(this.anchorA.quaternion);
+    this.restQuatB.copy(this.anchorB.quaternion);
+
+    this._worldPosA.copy(this.anchorA.position).applyMatrix4(parentA.matrixWorld);
+    this._worldPosB.copy(this.anchorB.position).applyMatrix4(parentB.matrixWorld);
+
+    this._invParent.copy(parentA.matrixWorld).invert();
+    this._targetLocal.copy(this._worldPosB).applyMatrix4(this._invParent);
+    this.restDirA.subVectors(this._targetLocal, this.anchorA.position);
+
+    this._invParent.copy(parentB.matrixWorld).invert();
+    this._targetLocal.copy(this._worldPosA).applyMatrix4(this._invParent);
+    this.restDirB.subVectors(this._targetLocal, this.anchorB.position);
+
+    if (this.restDirA.lengthSq() < 1e-10 || this.restDirB.lengthSq() < 1e-10) {
+      this.valid = false;
+      return;
+    }
+
+    this.restDirA.normalize();
+    this.restDirB.normalize();
+    this.valid = true;
+  }
+
+  public update(): void {
+    if (!this.valid) return;
+    const parentA = this.anchorA.parent;
+    const parentB = this.anchorB.parent;
+    if (!parentA || !parentB) return;
+
+    parentA.updateWorldMatrix(true, false);
+    parentB.updateWorldMatrix(true, false);
+
+    this._worldPosA.copy(this.anchorA.position).applyMatrix4(parentA.matrixWorld);
+    this._worldPosB.copy(this.anchorB.position).applyMatrix4(parentB.matrixWorld);
+
+    // 1. anchorA(하단 실린더)가 anchorB(상단 로드 핀)를 향하도록 최단 회전
+    this._invParent.copy(parentA.matrixWorld).invert();
+    this._targetLocal.copy(this._worldPosB).applyMatrix4(this._invParent);
+    this._currDir.subVectors(this._targetLocal, this.anchorA.position);
+    if (this._currDir.lengthSq() > 1e-10) {
+      this._currDir.normalize();
+      this._deltaQuat.setFromUnitVectors(this.restDirA, this._currDir);
+      this.anchorA.quaternion.copy(this._deltaQuat).multiply(this.restQuatA);
+      this.anchorA.updateMatrixWorld(true);
+    }
+
+    // 2. anchorB(상단 피스톤 로드)가 anchorA(하단 실린더 핀)를 향하도록 최단 회전
+    this._invParent.copy(parentB.matrixWorld).invert();
+    this._targetLocal.copy(this._worldPosA).applyMatrix4(this._invParent);
+    this._currDir.subVectors(this._targetLocal, this.anchorB.position);
+    if (this._currDir.lengthSq() > 1e-10) {
+      this._currDir.normalize();
+      this._deltaQuat.setFromUnitVectors(this.restDirB, this._currDir);
+      this.anchorB.quaternion.copy(this._deltaQuat).multiply(this.restQuatB);
+      this.anchorB.updateMatrixWorld(true);
+    }
+  }
+}
+
 const menuBokehFragmentShader = /* glsl */ `
 uniform float uFocus;
 uniform float uAperture;
@@ -966,7 +1070,7 @@ class ContactShadowFloor {
 
     const darkness = Number(config.shadow_darkness ?? 1.0);
     this.shadowOpacity = Number(config.shadow_opacity ?? 1.0);
-    const planeColor = config.plane_color || '#ffffff';
+    const planeColor = resolveCssColor(config.plane_color, '#ffffff');
     const planeOpacity = Number(config.plane_opacity ?? 1.0);
 
     const RT_SIZE = Math.max(128, Number(config.rt_size ?? 1024));
@@ -1333,7 +1437,7 @@ class MenuContactShadowFloor {
 
     const darkness = Number(config.shadow_darkness ?? 0.75);
     this.shadowOpacity = Number(config.shadow_opacity ?? 0.35);
-    const planeColor = config.plane_color || '#ffffff';
+    const planeColor = resolveCssColor(config.plane_color, '#ffffff');
     const planeOpacity = Number(config.plane_opacity ?? 1.0);
 
     this.group.position.set(0, floorY, 0);
@@ -1549,8 +1653,9 @@ class MenuContactShadowFloor {
   }
 
   public setFloorColor(hex: string) {
-    this.fillPlaneMat.color.set(hex);
-    this.shadowPlaneMat.uniforms.uPlaneColor.value.set(hex);
+    const resolved = resolveCssColor(hex, '#ffffff');
+    this.fillPlaneMat.color.set(resolved);
+    this.shadowPlaneMat.uniforms.uPlaneColor.value.set(resolved);
   }
 
   public setFade(factor: number) {
@@ -1731,6 +1836,7 @@ class ThreeEngine {
   private bvhStackB = new Int32Array(4096);
 
   dynamicHoses: HighPerfDynamicHose[] = [];
+  dynamicPistons: DynamicPistonLink[] = [];
   currentModelRoot: THREE.Object3D | null = null;
   contactShadowFloor: ContactShadowFloor | null = null;
   contactShadowTargetJoint: THREE.Object3D | null = null;
@@ -1739,7 +1845,7 @@ class ThreeEngine {
 
   selectableNodeNames: string[] = [];
   selectedMesh: THREE.Object3D | null = null;
-  selectionColor = new THREE.Color(VIEWER_CONFIG.visuals.selection?.tint_color || '#00a141').getHex();
+  selectionColor = new THREE.Color(resolveCssColor(VIEWER_CONFIG.visuals.selection?.tint_color, '#00a141')).getHex();
   selectionAlpha = Number(VIEWER_CONFIG.visuals.selection?.tint_alpha ?? 1.0);
   selectionFades = new Map<string, any>();
   SELECTION_FADE_DURATION = 0.5;
@@ -1784,7 +1890,7 @@ class ThreeEngine {
 
   updateBackgroundColorFromCSS() {
     if (typeof window === 'undefined') return;
-    const rawHex = getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff';
+    const rawHex = getComputedStyle(document.documentElement).getPropertyValue('--color-doosan-bg').trim() || '#ffffff';
     if (this.renderer) {
       this.renderer.setClearColor(rawHex, 1.0);
     }
@@ -1906,7 +2012,7 @@ class ThreeEngine {
     this.camera.updateProjectionMatrix();
 
     const rawBgHex = typeof window !== 'undefined'
-      ? (getComputedStyle(document.documentElement).getPropertyValue('--color3').trim() || '#ffffff')
+      ? (getComputedStyle(document.documentElement).getPropertyValue('--color-doosan-bg').trim() || '#ffffff')
       : '#ffffff';
 
     this.renderer = new THREE.WebGLRenderer({
@@ -1940,8 +2046,8 @@ class ThreeEngine {
       blendFunction: BlendFunction.ALPHA,
       edgeStrength: Number(viewerOutlineConf?.edgeStrength ?? 10.0),
       pulseSpeed: Number(viewerOutlineConf?.pulsePeriod ?? 0) > 0 ? (1.0 / Number(viewerOutlineConf?.pulsePeriod)) : 0.0,
-      visibleEdgeColor: new THREE.Color(viewerOutlineConf?.visibleEdgeColor || '#00a141').getHex(),
-      hiddenEdgeColor: new THREE.Color(viewerOutlineConf?.hiddenEdgeColor || '#006529').getHex(),
+      visibleEdgeColor: new THREE.Color(resolveCssColor(viewerOutlineConf?.visibleEdgeColor, '#00a141')).getHex(),
+      hiddenEdgeColor: new THREE.Color(resolveCssColor(viewerOutlineConf?.hiddenEdgeColor, '#006529')).getHex(),
       kernelSize: KernelSize.VERY_LARGE,
       blur: true,
       xRay: viewerOutlineConf?.xRay !== false
@@ -1952,8 +2058,8 @@ class ThreeEngine {
       blendFunction: BlendFunction.ALPHA,
       edgeStrength: Number(menuOutlineConf?.edgeStrength ?? 25.0),
       pulseSpeed: Number(menuOutlineConf?.pulsePeriod ?? 0) > 0 ? (1.0 / Number(menuOutlineConf?.pulsePeriod)) : 0.0,
-      visibleEdgeColor: new THREE.Color(menuOutlineConf?.visibleEdgeColor || '#7bff47').getHex(),
-      hiddenEdgeColor: new THREE.Color(menuOutlineConf?.hiddenEdgeColor || '#000000').getHex(),
+      visibleEdgeColor: new THREE.Color(resolveCssColor(menuOutlineConf?.visibleEdgeColor, '#7bff47')).getHex(),
+      hiddenEdgeColor: new THREE.Color(resolveCssColor(menuOutlineConf?.hiddenEdgeColor, '#000000')).getHex(),
       kernelSize: KernelSize.VERY_LARGE,
       blur: true,
       xRay: Boolean(menuOutlineConf?.xRay ?? false)
@@ -2082,7 +2188,7 @@ class ThreeEngine {
   syncSelectionConfig(config?: any) {
     const conf = config || VIEWER_CONFIG.visuals.selection;
     if (!conf) return;
-    if (conf.tint_color) this.selectionColor = new THREE.Color(conf.tint_color).getHex();
+    if (conf.tint_color) this.selectionColor = new THREE.Color(resolveCssColor(conf.tint_color, '#00a141')).getHex();
     if (conf.tint_alpha !== undefined) this.selectionAlpha = parseFloat(String(conf.tint_alpha));
   }
 
@@ -2189,8 +2295,8 @@ class ThreeEngine {
 
   async loadCatalogData(onProgress: (p: number) => void) {
     try {
-      const jsonRes = await fetch(`${VIEWER_CONFIG.modelPath}HD_catalog.json?v=${Date.now()}`);
-      if (!jsonRes.ok) throw new Error("HD_catalog.json 파일을 찾을 수 없습니다.");
+      const jsonRes = await fetch(`${VIEWER_CONFIG.modelPath}DOOSAN_catalog.json?v=${Date.now()}`);
+      if (!jsonRes.ok) throw new Error("DOOSAN_catalog.json 파일을 찾을 수 없습니다.");
       const rawData = await jsonRes.json();
       let robotList = [];
       if (Array.isArray(rawData)) { robotList = rawData; }
@@ -2300,9 +2406,9 @@ class ThreeEngine {
       const drawContent = (textData: any) => {
         const dataArray = Array.isArray(textData) ? textData : textData.split('').map((c: string) => ({ char: c, isScrambled: false }));
         ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
-        ctx.font = 'bold 36px HYUNDAI, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+        ctx.font = 'bold 36px SCDream, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
         let currentX = 30; const baseY = 30;
-        dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = '#00ff24'; ctx.globalAlpha = 0.8; } else { ctx.fillStyle = '#00a141'; ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
+        dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = resolveCssColor('var(--color-doosan-secondary)', '#00ff24'); ctx.globalAlpha = 0.8; } else { ctx.fillStyle = resolveCssColor('var(--color-doosan-primary)', '#00a141'); ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
 
@@ -2311,13 +2417,13 @@ class ThreeEngine {
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#999'; baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
-        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px HYUNDAI, sans-serif'; baseCtx.fillStyle = '#00a141'; baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
+        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-doosan-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-doosan-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
         drawContent(item.name);
       };
 
       const paintNoImage = () => {
-        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
+        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px SCDream, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
         drawContent(item.name);
       };
 
@@ -2395,8 +2501,8 @@ class ThreeEngine {
         clearcoat: faceConf.clearcoat ?? 1.0,
         clearcoatRoughness: faceConf.clearcoatRoughness ?? 0.02,
         specularIntensity: faceConf.specularIntensity ?? 1.0,
-        specularColor: new THREE.Color(faceConf.specularColor || '#ffffff'),
-        attenuationColor: new THREE.Color(faceConf.attenuationColor || '#edf7f6'),
+        specularColor: new THREE.Color(resolveCssColor(faceConf.specularColor, '#ffffff')),
+        attenuationColor: new THREE.Color(resolveCssColor(faceConf.attenuationColor, '#edf7f6')),
         attenuationDistance: faceConf.attenuationDistance ?? 0.8,
         envMapIntensity: faceConf.envMapIntensity ?? 1.2,
         transparent: true,
@@ -2414,8 +2520,8 @@ class ThreeEngine {
         clearcoat: sideConf.clearcoat ?? 1.0,
         clearcoatRoughness: sideConf.clearcoatRoughness ?? 0.04,
         specularIntensity: sideConf.specularIntensity ?? 1.4,
-        specularColor: new THREE.Color(sideConf.specularColor || '#ffffff'),
-        attenuationColor: new THREE.Color(sideConf.attenuationColor || '#d4f0ec'),
+        specularColor: new THREE.Color(resolveCssColor(sideConf.specularColor, '#ffffff')),
+        attenuationColor: new THREE.Color(resolveCssColor(sideConf.attenuationColor, '#d4f0ec')),
         attenuationDistance: sideConf.attenuationDistance ?? 0.35,
         envMapIntensity: sideConf.envMapIntensity ?? 1.5,
         transparent: true,
@@ -2495,6 +2601,7 @@ class ThreeEngine {
     if (vars) {
       if (data.visuals) traverse(data.visuals);
       if (data.cables) traverse(data.cables);
+      if (data.pistons) traverse(data.pistons);
       if (data.collision) traverse(data.collision);
       if (data.joints) traverse(data.joints);
     }
@@ -2506,12 +2613,16 @@ class ThreeEngine {
       if (data.visuals.joint_rings) Object.assign(VIEWER_CONFIG.visuals.joint_rings, data.visuals.joint_rings);
       if (data.visuals.debug !== undefined) VIEWER_CONFIG.visuals.debug = data.visuals.debug;
       if (data.visuals.cables) Object.assign(VIEWER_CONFIG.visuals.cables, data.visuals.cables);
+      if (data.visuals.pistons) Object.assign(VIEWER_CONFIG.visuals.pistons, data.visuals.pistons);
       if (data.visuals.collision) Object.assign(VIEWER_CONFIG.visuals.collision, data.visuals.collision);
       if (data.visuals.status_hud) Object.assign(VIEWER_CONFIG.visuals.status_hud, data.visuals.status_hud);
       if (data.visuals.led) Object.assign((VIEWER_CONFIG.visuals as any).led, data.visuals.led);
     }
     if (data.cables) {
       Object.assign(VIEWER_CONFIG.visuals.cables, data.cables);
+    }
+    if (data.pistons) {
+      Object.assign(VIEWER_CONFIG.visuals.pistons, data.pistons);
     }
     if (data.collision) {
       Object.assign(VIEWER_CONFIG.visuals.collision, data.collision);
@@ -2533,6 +2644,7 @@ class ThreeEngine {
 
   async loadJointConfig() {
     VIEWER_CONFIG.visuals.cables = { ...DEFAULT_CABLES_CONFIG, items: [] };
+    VIEWER_CONFIG.visuals.pistons = { ...DEFAULT_PISTONS_CONFIG, items: [] };
     VIEWER_CONFIG.visuals.collision = {
       ...DEFAULT_COLLISION_CONFIG,
       pairs: DEFAULT_COLLISION_CONFIG.pairs ? [...DEFAULT_COLLISION_CONFIG.pairs] : []
@@ -2545,7 +2657,7 @@ class ThreeEngine {
       const rawData = await jsonRes.json();
       let finalJointConfig: JointConfigItem[] = [];
       if (rawData.selection) {
-        if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(rawData.selection.tint_color).getHex();
+        if (rawData.selection.tint_color) this.selectionColor = new THREE.Color(resolveCssColor(rawData.selection.tint_color, '#00a141')).getHex();
         if (rawData.selection.tint_alpha !== undefined) this.selectionAlpha = parseFloat(rawData.selection.tint_alpha);
       }
       if (rawData && (rawData.variables || rawData.visuals || rawData.cables || rawData.collision)) {
@@ -2679,6 +2791,58 @@ class ThreeEngine {
     }
   }
 
+  initDynamicPistons(model: THREE.Object3D, pistonConfig?: PistonsConfig) {
+    this.dynamicPistons = [];
+    if (pistonConfig && pistonConfig.enabled === false) return;
+
+    const registeredKeys = new Set<string>();
+    const registerPair = (id: string, nameA: string, nameB: string) => {
+      const anchorA = model.getObjectByName(nameA);
+      const anchorB = model.getObjectByName(nameB);
+      if (!anchorA || !anchorB) return;
+      const key = `${anchorA.uuid}:${anchorB.uuid}`;
+      if (registeredKeys.has(key)) return;
+      registeredKeys.add(key);
+      this.dynamicPistons.push(new DynamicPistonLink({ id, anchorA, anchorB }));
+    };
+
+    const customItems = Array.isArray(pistonConfig?.items) ? pistonConfig!.items : [];
+    if (customItems.length > 0) {
+      customItems.forEach((item: PistonItemConfig, idx: number) => {
+        const nameA = item.anchorA || item.start;
+        const nameB = item.anchorB || item.end;
+        if (nameA && nameB) {
+          registerPair(item.id || `piston_${idx + 1}`, nameA, nameB);
+        }
+      });
+    } else {
+      // JSON에 명시된 items가 없더라도 표준 네이밍(lower_anchor ↔ upper_anchor 등) 자동 감지
+      const autoCandidates: [string, string, string][] = [
+        ['piston_center', 'lower_anchor', 'upper_anchor'],
+        ['piston_L', 'lower_anchor_L', 'upper_anchor_L'],
+        ['piston_R', 'lower_anchor_R', 'upper_anchor_R'],
+        ['piston_l', 'lower_anchor_l', 'upper_anchor_l'],
+        ['piston_r', 'lower_anchor_r', 'upper_anchor_r'],
+        ['piston_1', 'lower_anchor_1', 'upper_anchor_1'],
+        ['piston_2', 'lower_anchor_2', 'upper_anchor_2'],
+        ['piston_1_std', 'piston1_start', 'piston1_end'],
+        ['piston_2_std', 'piston2_start', 'piston2_end']
+      ];
+      for (const [id, nameA, nameB] of autoCandidates) {
+        registerPair(id, nameA, nameB);
+      }
+    }
+
+    this.updateDynamicPistons();
+  }
+
+  updateDynamicPistons() {
+    if (this.dynamicPistons.length === 0 || !this.currentModelRoot) return;
+    for (let i = 0; i < this.dynamicPistons.length; i++) {
+      this.dynamicPistons[i].update();
+    }
+  }
+
   // ============================================================================
   // [핵심] 충돌 전용 메쉬 수집 + 비인접 쌍 자동 판별 + 정밀 BVH 초기화
   // ============================================================================
@@ -2689,6 +2853,8 @@ class ThreeEngine {
       if (!isRoot && node.name && node.name.endsWith('_joint')) return;
       // 동적 호스 메쉬 제외
       if (!isRoot && node.name && node.name.endsWith('_mesh')) return;
+      // 동적 피스톤 앵커/메쉬 제외 (매 프레임 독립 회전하므로 정적 로컬 BVH 허위 충돌 방지)
+      if (!isRoot && node.name && (node.name.includes('_anchor') || node.name.includes('_piston'))) return;
       // 바닥(base_plate) 메쉬는 전용 'base_plate' 콜라이더로 별도 관리하므로 제외
       if (!isRoot && node.name && node.name.startsWith('base_plate')) return;
 
@@ -3297,7 +3463,7 @@ class ThreeEngine {
 
   createJointRing(parentObj: THREE.Object3D, jointId: string, visualConfig: any) {
     if (!visualConfig || !visualConfig.enabled) return; const debugMode = VIEWER_CONFIG.visuals.debug; const geometry = new THREE.TorusGeometry(visualConfig.radius, visualConfig.tube, 32, 100); let material;
-    if (debugMode) { material = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, depthTest: false }); } else { const glowColor = new THREE.Color(visualConfig.color); glowColor.multiplyScalar(2.2); material = new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0, side: THREE.DoubleSide, toneMapped: true }); }
+    if (debugMode) { material = new THREE.MeshBasicMaterial({ color: 0x00ff00, wireframe: true, depthTest: false }); } else { const glowColor = new THREE.Color(resolveCssColor(visualConfig.color, '#00e600')); glowColor.multiplyScalar(2.2); material = new THREE.MeshBasicMaterial({ color: glowColor, transparent: true, opacity: 0, side: THREE.DoubleSide, toneMapped: true }); }
     const ring = new THREE.Mesh(geometry, material); const jointConf = this.JOINT_CONFIG.find(j => j.id === jointId);
     if (jointConf) { if (jointConf.axis === 'x') ring.rotation.y = Math.PI / 2; else if (jointConf.axis === 'y') ring.rotation.x = Math.PI / 2; } ring.visible = debugMode; parentObj.add(ring); this.jointRings[jointId] = ring;
   }
@@ -3313,7 +3479,7 @@ class ThreeEngine {
     if (state === 'collision') hex = colConf.collisionStopColor || '#ff3b30';
     else if (state === 'limit') hex = colConf.limitReachColor || '#ff9f0a';
 
-    const glowColor = new THREE.Color(hex).multiplyScalar(2.2);
+    const glowColor = new THREE.Color(resolveCssColor(hex, '#00e600')).multiplyScalar(2.2);
     mat.color.copy(glowColor);
   }
 
@@ -3391,9 +3557,9 @@ class ThreeEngine {
                 if (mat && (mat.isMeshStandardMaterial || mat.isMeshPhysicalMaterial)) {
                   mat.toneMapped = false;
                   mat.emissiveIntensity = Number(ledConf.emissiveIntensity ?? 1.5);
-                  const offColorHex = ledConf.offColor || '#c8c8c8';
+                  const offColorHex = resolveCssColor(ledConf.offColor, '#c8c8c8');
                   if (ledConf.color && mat.emissive) {
-                    mat.emissive.set(ledConf.color);
+                    mat.emissive.set(resolveCssColor(ledConf.color, '#00f0ff'));
                     if (mat.color) mat.color.set(offColorHex);
                   } else if (mat.emissive && mat.emissive.getHex() === 0x000000 && mat.color) {
                     mat.emissive.copy(mat.color);
@@ -3428,6 +3594,7 @@ class ThreeEngine {
         if (visuals.cables && visuals.cables.enabled) {
           this.initDynamicHoses(model, visuals.cables);
         }
+        this.initDynamicPistons(model, visuals.pistons);
 
         this.initPartCollisionColliders(model);
         this.initJointTelemetry();
@@ -3552,6 +3719,7 @@ class ThreeEngine {
 
       this.updateJointAnimations();
       this.updateLedBlink();
+      this.updateDynamicPistons();
       this.updateDynamicHoses();
       this.updateSelectionFades(delta);
 
@@ -3708,7 +3876,7 @@ class ThreeEngine {
       ? (t < period * 0.5 ? 1.0 : 0.0)
       : 0.5 * (1 - Math.cos(phase));
     const intensity = minIntensity + (maxIntensity - minIntensity) * factor;
-    this._ledOffColor.set(ledConf.offColor || '#c8c8c8');
+    this._ledOffColor.set(resolveCssColor(ledConf.offColor, '#c8c8c8'));
     for (let i = 0; i < this.ledMaterials.length; i++) {
       const mat = this.ledMaterials[i];
       mat.emissiveIntensity = intensity;
@@ -4426,6 +4594,7 @@ class ThreeEngine {
     }
     this.dynamicHoses.forEach(h => h.dispose());
     this.dynamicHoses = [];
+    this.dynamicPistons = [];
     this.ledMaterials = [];
     if (this.contactShadowFloor) {
       this.contactShadowFloor.dispose();
@@ -4938,7 +5107,7 @@ class ThreeEngine {
 
     this.statusHudEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(0,173,29,0.4);">
-        <span style="font-weight:700;color:#00ff24;font-size:13px;">JOINT STATUS &amp; CALIBRATOR</span>
+        <span style="font-weight:700;color:var(--color-doosan-secondary);font-size:13px;">JOINT STATUS &amp; CALIBRATOR</span>
         <span style="color:#94a3b8;font-size:11px;">${this.currentFPS} FPS (F2 숨김)</span>
       </div>
       ${collisionAlert}

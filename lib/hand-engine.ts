@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { getDracoLoader } from './draco-loader';
 import { VIEWER_CONFIG } from './config';
+import { resolveCssColor } from './color-utils';
 import { useViewerStore } from '../store/useViewerStore';
 
 // 1. [떨림 제거 핵심] 1€ Filter (One-Euro Filter)
@@ -262,8 +263,8 @@ function createDepthPrepassMaterial(): THREE.ShaderMaterial {
 function createFresnelSkinMaterial(config: any): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uCoreColor: { value: new THREE.Color(config.coreColor || '#37c400') },
-      uRimColor: { value: new THREE.Color(config.rimColor || '#7bff47') },
+      uCoreColor: { value: new THREE.Color(resolveCssColor(config.coreColor, '#37c400')) },
+      uRimColor: { value: new THREE.Color(resolveCssColor(config.rimColor, '#7bff47')) },
       uFresnelPower: { value: config.fresnelPower ?? 0.8 },
       uCoreAlpha: { value: config.coreAlpha ?? 0.0 },
       uRimAlpha: { value: config.rimAlpha ?? 1.0 }
@@ -533,13 +534,13 @@ export class HandEngine {
 
   updateHoloStyle(config?: any) {
     const style = config || VIEWER_CONFIG.visuals?.holo_hand || {};
-    const coreColor = new THREE.Color(style.coreColor || '#37c400');
-    const rimColor = new THREE.Color(style.rimColor || '#7bff47');
+    const coreColor = new THREE.Color(resolveCssColor(style.coreColor, '#37c400'));
+    const rimColor = new THREE.Color(resolveCssColor(style.rimColor, '#7bff47'));
     const fresnelPower = style.fresnelPower ?? 0.8;
     const coreAlpha = style.coreAlpha ?? 0.0;
     const rimAlpha = style.rimAlpha ?? 1.0;
 
-    // 사용자가 'P' 키로 변경한 적이 없는 경우에만 설정 파일(HD_catalog.json)의 기본값 적용
+    // 사용자가 'P' 키로 변경한 적이 없는 경우에만 설정 파일(DOOSAN_catalog.json)의 기본값 적용
     const store = useViewerStore.getState();
     if (!store.isPerspectiveOverridden && this.userPerspectiveOverride === null && style.perspective !== undefined) {
       const pVal: any = style.perspective;

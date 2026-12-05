@@ -72,7 +72,7 @@ class AssetSizeResolver {
     const wasmUrl = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm/vision_wasm_internal.wasm";
     const modelUrl = "https://storage.googleapis.com/mediapipe-models/gesture_recognizer/gesture_recognizer/float16/1/gesture_recognizer.task";
     const envUrl = `${VIEWER_CONFIG.envPath}${VIEWER_CONFIG.envFile}`;
-    const catalogUrl = `${VIEWER_CONFIG.modelPath}HD_catalog.json`;
+    const catalogUrl = `${VIEWER_CONFIG.modelPath}DOOSAN_catalog.json`;
 
     // 1. Core Engine 및 Environment HEAD 요청 병렬 전송
     const coreTasks = Promise.all([

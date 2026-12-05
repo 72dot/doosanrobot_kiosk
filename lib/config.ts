@@ -24,6 +24,19 @@ export interface CablesConfig {
   items?: CableItemConfig[];
 }
 
+export interface PistonItemConfig {
+  id?: string;
+  anchorA?: string;
+  anchorB?: string;
+  start?: string;
+  end?: string;
+}
+
+export interface PistonsConfig {
+  enabled: boolean;
+  items?: PistonItemConfig[];
+}
+
 export interface JointConstraintRef {
   src: (number | string)[];
   dst: (number | string)[];
@@ -221,6 +234,11 @@ export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   items: []
 };
 
+export const DEFAULT_PISTONS_CONFIG: PistonsConfig = {
+  enabled: true,
+  items: []
+};
+
 export const DEFAULT_COLLISION_CONFIG: CollisionConfig = {
   enabled: true,
   ignoreAdjacentPairs: true,
@@ -229,8 +247,8 @@ export const DEFAULT_COLLISION_CONFIG: CollisionConfig = {
   binarySearchSteps: 8,
   safetyMarginDeg: 0.3,
   cascadingAutoClamp: true,
-  limitReachColor: '#ff9f0a',
-  collisionStopColor: '#ff3b30',
+  limitReachColor: 'var(--color-status-error)',
+  collisionStopColor: 'var(--color-status-warn)',
   pairs: [
     // 비인접 파츠 간 다축 자기충돌 쌍 (인접 관절은 각 축 JSON limits로 제어)
     ['arm_frame_joint', 'lower_joint'],
@@ -253,8 +271,8 @@ export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
 
 export const DEFAULT_LED_CONFIG: LedConfig = {
   enabled: true,
-  color: '#00f0ff',
-  offColor: '#c8c8c8',
+  color: "var(--color-doosan-secondary)",
+  offColor: "var(--color-led-off)",
   emissiveIntensity: 1.0,
   minIntensity: 0.2,
   blinkPeriod: 1.0,
@@ -277,7 +295,7 @@ export const DEFAULT_BASE_PLATE_CONFIG: BasePlateConfig = {
   shadow_falloff: 1.3,
   shadow_darkness: 1.0,
   shadow_opacity: 1,
-  plane_color: "#ffffff",
+  plane_color: "var(--color-doosan-bg)",
   plane_opacity: 1
 };
 
@@ -292,8 +310,8 @@ export const DEFAULT_MENU_GLASS_CONFIG: MenuGlassConfig = {
     clearcoat: 1.0,
     clearcoatRoughness: 0.1,
     specularIntensity: 0.0,
-    specularColor: '#ffffff',
-    attenuationColor: '#edf7f6',
+    specularColor: "var(--color-doosan-bg)",
+    attenuationColor: "var(--color-glass)",
     attenuationDistance: 0.8,
     envMapIntensity: 0.0
   },
@@ -307,8 +325,8 @@ export const DEFAULT_MENU_GLASS_CONFIG: MenuGlassConfig = {
     clearcoat: 1.0,
     clearcoatRoughness: 0.04,
     specularIntensity: 1.4,
-    specularColor: '#ffffff',
-    attenuationColor: '#edf7f6',
+    specularColor: "var(--color-doosan-bg)",
+    attenuationColor: "var(--color-glass)",
     attenuationDistance: 0.35,
     envMapIntensity: 1.5
   }
@@ -324,18 +342,19 @@ export const VIEWER_CONFIG = {
   visuals: {
     debug: false,
     base_plate: { ...DEFAULT_BASE_PLATE_CONFIG } as BasePlateConfig,
-    joint_rings: { enabled: true, color: "#00ad1d", radius: 0.35, tube: 0.02, opacity: 1.0 },
+    joint_rings: { enabled: true, color: "var(--color-doosan-secondary)", radius: 0.35, tube: 0.02, opacity: 1.0 },
     cables: { ...DEFAULT_CABLES_CONFIG },
+    pistons: { ...DEFAULT_PISTONS_CONFIG },
     collision: { ...DEFAULT_COLLISION_CONFIG },
     status_hud: { ...DEFAULT_STATUS_HUD_CONFIG },
     mediapipe: {
-      connectors: { color: "#00ad1d", lineWidth: 4 },
-      landmarks: { color: "#ffffff", lineWidth: 2, radius: 4 }
+      connectors: { color: "var(--color-doosan-primary)", lineWidth: 4 },
+      landmarks: { color: "var(--color-doosan-bg)", lineWidth: 2, radius: 4 }
     },
     menu_glass: { ...DEFAULT_MENU_GLASS_CONFIG },
     holo_hand: {
-      coreColor: "#37c400",
-      rimColor: "#7bff47",
+      coreColor: "var(--color-doosan-primary)",
+      rimColor: "var(--color-doosan-secondary)",
       fresnelPower: 0.8,
       coreAlpha: 0.0,
       rimAlpha: 1.0,
@@ -344,7 +363,7 @@ export const VIEWER_CONFIG = {
       perspective: false
     },
     selection: {
-      tint_color: "#00a141",
+      tint_color: "var(--color-doosan-primary)",
       tint_alpha: 1.0
     },
     menu_dof: {
@@ -374,7 +393,7 @@ export const VIEWER_CONFIG = {
       shadow_perspective_scale_z: 0.08, // 위아래(높이) 퍼짐 정도 (클수록 위아래로 넓어짐)
       shadow_darkness: 1.0,
       shadow_opacity: 0.1,
-      plane_color: '#ffffff',
+      plane_color: 'var(--color-doosan-bg)',
       plane_opacity: 1.0
     } as MenuFloorConfig,
     // ==========================================
@@ -386,8 +405,8 @@ export const VIEWER_CONFIG = {
       minClamp: 0.3,      // [최소 배율] 줌아웃 시 축소 한계값 (0.3 = 30%)
       maxClamp: 3.0,      // [최대 배율] 줌인 시 확대 한계값 (3.0 = 300%)
       pulsePeriod: 0.0,   // [펄스 주기] 깜빡임 주기 (초 단위, 0이면 정적 고정)
-      visibleEdgeColor: "#00a141", // 외곽선 색상
-      hiddenEdgeColor: "#006529",  // 가려진 에지 색상
+      visibleEdgeColor: "var(--color-doosan-secondary)", // 외곽선 색상
+      hiddenEdgeColor: "var(--color-doosan-primary)",  // 가려진 에지 색상
       xRay: true          // 가려진 파츠 투시 표시 여부 (true 권장)
     },
 
@@ -400,8 +419,8 @@ export const VIEWER_CONFIG = {
       maxClamp: 3.0,      // [최대 배율] 카메라와 가장 가까울 때 적용되는 최대 두께 배율 (3.0 = 300%)
       refDist: 2.0,       // [기준 거리] 정면 활성 카드와 카메라의 거리 (2.0m, 이 거리일 때 1.0x 배율)
       pulsePeriod: 2.0,   // [펄스 주기] 깜빡임 주기 (초 단위, 0이면 정적 고정)
-      visibleEdgeColor: "#7bff47", // 외곽선 색상
-      hiddenEdgeColor: "#000000", // 가려진 에지 색상
+      visibleEdgeColor: "var(--color-doosan-secondary)", // 외곽선 색상
+      hiddenEdgeColor: "var(--color-doosan-light)", // 가려진 에지 색상
       xRay: false         // 앞뒷면 투시 비침 방지 (false 권장)
     },
     glitch: {

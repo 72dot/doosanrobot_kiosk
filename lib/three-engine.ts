@@ -2414,8 +2414,10 @@ class ThreeEngine {
 
       const paintCardImage = (img: HTMLImageElement) => {
         const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.08)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
+        baseCtx.save(); baseCtx.clip();
+        const imgPadding = 40; baseCtx.drawImage(img, 0, 0, 512, 512); // baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
+        baseCtx.restore();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
-        const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
         baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
         const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);

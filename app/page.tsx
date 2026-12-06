@@ -34,7 +34,7 @@ export default function Home() {
   }, []);
 
   return (
-    <main className="w-full h-screen overflow-hidden bg-doosan-bg">
+    <main className="w-full h-screen overflow-hidden bg-bg">
       {/* 3D 뷰어 캔버스 컨테이너 (z-0) */}
       <div ref={containerRef} className="absolute top-0 left-0 w-full h-full z-0" />
 

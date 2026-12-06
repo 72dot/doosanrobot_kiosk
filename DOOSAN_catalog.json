@@ -1,8 +1,8 @@
 {
   "settings": {
     "holo_hand": {
-      "coreColor": "var(--color-doosan-primary)",
-      "rimColor": "var(--color-doosan-secondary)",
+      "coreColor": "var(--color-primary)",
+      "rimColor": "var(--color-secondary)",
       "fresnelPower": 0.8,
       "coreAlpha": 0,
       "rimAlpha": 1,
@@ -11,7 +11,7 @@
       "perspective": true
     },
     "selection": {
-      "tint_color": "var(--color-doosan-primary)",
+      "tint_color": "var(--color-primary)",
       "tint_alpha": 1.0
     },
     "viewer_outline": {
@@ -20,8 +20,8 @@
       "minClamp": 0.3,
       "maxClamp": 3.0,
       "pulsePeriod": 2.0,
-      "visibleEdgeColor": "var(--color-doosan-secondary)",
-      "hiddenEdgeColor": "var(--color-doosan-primary)",
+      "visibleEdgeColor": "var(--color-secondary)",
+      "hiddenEdgeColor": "var(--color-primary)",
       "xRay": true
     },
     "menu_outline": {
@@ -30,12 +30,12 @@
       "maxClamp": 3.0,
       "refDist": 2.0,
       "pulsePeriod": 2.0,
-      "visibleEdgeColor": "var(--color-doosan-secondary)",
-      "hiddenEdgeColor": "var(--color-doosan-light)",
+      "visibleEdgeColor": "var(--color-secondary)",
+      "hiddenEdgeColor": "var(--color-light)",
       "xRay": false
     },
     "contact_shadow": {
-      "plane_color": "var(--color-doosan-bg)",
+      "plane_color": "var(--color-bg)",
       "plane_opacity": 1.0
     }
   },

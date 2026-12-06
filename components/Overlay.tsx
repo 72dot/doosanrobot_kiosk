@@ -11,14 +11,14 @@ interface KeycapProps {
 
 const Keycap = ({ hand, icon }: KeycapProps) => (
   <div className="inline-flex items-center gap-0 py-0 my-[-2px]">
-    <span className="w-[18px] h-[18px] flex items-center justify-center bg-doosan-primary text-doosan-bg text-[10px] sm:text-[11px] font-black rounded-[0.3rem] shrink-0">
+    <span className="w-[18px] h-[18px] flex items-center justify-center bg-primary text-bg text-[10px] sm:text-[11px] font-black rounded-[0.3rem] shrink-0">
       {hand}
     </span>
     <img
       src={`https://72dot.com/viewer/img/${icon}.svg`}
       alt={`${hand} hand ${icon}`}
       className={clsx(
-        "icon-doosan-blue w-8 h-8 sm:w-9 sm:h-9 object-contain select-none pointer-events-none shrink-0",
+        "icon-blue w-8 h-8 sm:w-9 sm:h-9 object-contain select-none pointer-events-none shrink-0",
         hand === 'R' && "scale-x-[-1]"
       )}
     />
@@ -41,8 +41,8 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
   >
     {/* Left: Badge */}
     <div className="flex items-center gap-2.5 sm:w-28 shrink-0">
-      <span className="w-2 h-2 rounded-full bg-doosan-primary shrink-0" />
-      <span className="text-xs sm:text-sm font-black tracking-wider text-doosan-blue uppercase inline-flex items-center gap-1">
+      <span className="w-2 h-2 rounded-full bg-primary shrink-0" />
+      <span className="text-xs sm:text-sm font-black tracking-wider text-blue uppercase inline-flex items-center gap-1">
         {badge}
       </span>
     </div>
@@ -51,7 +51,7 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
     <div className="flex items-center gap-1.5 shrink-0">{keys}</div>
 
     {/* Right: Description */}
-    <div className="text-xs sm:text-sm font-normal text-doosan-gray flex items-center sm:justify-end flex-1 break-keep leading-snug sm:text-right">
+    <div className="text-xs sm:text-sm font-normal text-gray flex items-center sm:justify-end flex-1 break-keep leading-snug sm:text-right">
       {desc}
     </div>
   </div>
@@ -66,14 +66,14 @@ interface CardHeaderProps {
 const CardHeader = ({ num, title, subtitle }: CardHeaderProps) => (
   <div className="flex items-center justify-between mb-4">
     <div className="flex items-center gap-3">
-      <div className="w-9 h-9 rounded-xl bg-doosan-primary flex items-center justify-center text-white font-black text-sm">
+      <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white font-black text-sm">
         {num}
       </div>
       <div>
-        <h3 className="text-lg font-black tracking-tight text-doosan-blue flex items-center gap-2">
+        <h3 className="text-lg font-black tracking-tight text-blue flex items-center gap-2">
           {title}
           {subtitle && (
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-surface-muted text-doosan-gray">
+            <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-surface-muted text-gray">
               {subtitle}
             </span>
           )}
@@ -86,7 +86,7 @@ const CardHeader = ({ num, title, subtitle }: CardHeaderProps) => (
 const SectionDivider = ({ title }: { title: string }) => (
   <div className="flex items-center gap-3 mb-2.5 px-2">
     <div className="flex-1 h-[1px] bg-gray-200" />
-    <span className="text-[11px] font-bold text-doosan-gray uppercase tracking-wider px-1">
+    <span className="text-[11px] font-bold text-gray uppercase tracking-wider px-1">
       {title}
     </span>
     <div className="flex-1 h-[1px] bg-gray-200" />
@@ -130,15 +130,15 @@ export function Overlay() {
         {/* Top Widget Style Header Section */}
         <header className="w-full mb-6 sm:mb-8 flex flex-col sm:flex-row items-center justify-between gap-4 px-2 sm:px-4">
           <div className="flex items-center gap-4">
-            <div className="w-14 h-14 rounded-2xl bg-white/90 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white/90 flex items-center justify-center text-doosan-primary shrink-0">
+            <div className="w-14 h-14 rounded-2xl bg-white/90 shadow-[0_20px_40px_-12px_rgba(18,28,45,0.08),0_2px_8px_-2px_rgba(18,28,45,0.04)] border border-white/90 flex items-center justify-center text-primary shrink-0">
               <span className="material-symbols-outlined !text-[2.6rem] font-semibold leading-none">question_mark</span>
             </div>
             <div className="flex flex-col text-left">
               <div className="flex items-center gap-2">
-                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-doosan-blue">How to Use</h2>
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-doosan-primary/10 text-doosan-primary">Kiosk Guide</span>
+                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-blue">How to Use</h2>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-primary/10 text-primary">Kiosk Guide</span>
               </div>
-              <p className="text-xs sm:text-sm text-doosan-gray font-medium">Doosan Robotics : Hand Gesture Interaction System</p>
+              <p className="text-xs sm:text-sm text-gray font-medium">Doosan Robotics : Hand Gesture Interaction System</p>
             </div>
           </div>
         </header>
@@ -160,7 +160,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_open" />
-                        <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
@@ -171,7 +171,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_pinch" />
-                        <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_pinch" />
                       </div>
                     }
@@ -188,7 +188,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_vsign" />
-                        <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">&amp;</span>
+                        <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">&amp;</span>
                         <Keycap hand="R" icon="hands_vsign" />
                       </div>
                     }
@@ -218,7 +218,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_fist" />
-                        <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_fist" />
                       </div>
                     }
@@ -246,7 +246,7 @@ export function Overlay() {
                     keys={
                       <div className="inline-flex items-center gap-1">
                         <Keycap hand="L" icon="hands_open" />
-                        <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">or</span>
+                        <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">or</span>
                         <Keycap hand="R" icon="hands_open" />
                       </div>
                     }
@@ -273,7 +273,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_fist" />
-                          <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">&amp;</span>
+                          <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">&amp;</span>
                           <Keycap hand="R" icon="hands_fist" />
                         </div>
                       }
@@ -334,7 +334,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_pinch" />
-                          <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">or</span>
+                          <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">or</span>
                           <Keycap hand="R" icon="hands_pinch" />
                         </div>
                       }
@@ -346,7 +346,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_point" />
-                          <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">or</span>
+                          <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">or</span>
                           <Keycap hand="R" icon="hands_point" />
                         </div>
                       }
@@ -386,7 +386,7 @@ export function Overlay() {
                       keys={
                         <div className="inline-flex items-center gap-1">
                           <Keycap hand="L" icon="hands_thumb" />
-                          <span className="text-[11px] text-doosan-gray font-semibold pl-0.5 pr-[10px]">&amp;</span>
+                          <span className="text-[11px] text-gray font-semibold pl-0.5 pr-[10px]">&amp;</span>
                           <Keycap hand="R" icon="hands_thumb" />
                         </div>
                       }
@@ -407,7 +407,7 @@ export function Overlay() {
               type="button"
               aria-label="안내창 닫기"
               onClick={() => setOverlayOpen(false)}
-              className="relative z-10 px-[17px] py-[11px] pl-[11px] text-[1rem] bg-doosan-primary rounded-[30px] font-bold text-white shadow-[0_1px_8px_var(--color-doosan-secondary)] flex items-center justify-center gap-[2px] cursor-pointer pointer-events-auto hover:bg-doosan-secondary transition-colors focus:outline-none"
+              className="relative z-10 px-[17px] py-[11px] pl-[11px] text-[1rem] bg-primary rounded-[30px] font-bold text-white shadow-[0_1px_8px_var(--color-secondary)] flex items-center justify-center gap-[2px] cursor-pointer pointer-events-auto hover:bg-secondary transition-colors focus:outline-none"
             >
               <span className="material-symbols-outlined">close</span>
               <span className="relative top-[1px]">CLOSE</span>

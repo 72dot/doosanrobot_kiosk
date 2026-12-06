@@ -1890,7 +1890,7 @@ class ThreeEngine {
 
   updateBackgroundColorFromCSS() {
     if (typeof window === 'undefined') return;
-    const rawHex = getComputedStyle(document.documentElement).getPropertyValue('--color-doosan-bg').trim() || '#ffffff';
+    const rawHex = getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim() || '#ffffff';
     if (this.renderer) {
       this.renderer.setClearColor(rawHex, 1.0);
     }
@@ -2012,7 +2012,7 @@ class ThreeEngine {
     this.camera.updateProjectionMatrix();
 
     const rawBgHex = typeof window !== 'undefined'
-      ? (getComputedStyle(document.documentElement).getPropertyValue('--color-doosan-bg').trim() || '#ffffff')
+      ? (getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim() || '#ffffff')
       : '#ffffff';
 
     this.renderer = new THREE.WebGLRenderer({
@@ -2408,7 +2408,7 @@ class ThreeEngine {
         ctx.clearRect(0, 0, 512, 512); ctx.drawImage(baseCanvas, 0, 0);
         ctx.font = 'bold 36px SCDream, sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
         let currentX = 30; const baseY = 30;
-        dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = resolveCssColor('var(--color-doosan-secondary)', '#00ff24'); ctx.globalAlpha = 0.8; } else { ctx.fillStyle = resolveCssColor('var(--color-doosan-primary)', '#00a141'); ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
+        dataArray.forEach((d: any) => { if (d.isScrambled) { ctx.fillStyle = resolveCssColor('var(--color-secondary)', '#00ff24'); ctx.globalAlpha = 0.8; } else { ctx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); ctx.globalAlpha = 1.0; } ctx.fillText(d.char, currentX, baseY); currentX += ctx.measureText(d.char).width; });
         ctx.globalAlpha = 1.0; texture.needsUpdate = true;
       };
 
@@ -2417,8 +2417,8 @@ class ThreeEngine {
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
         const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
-        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-doosan-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
-        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-doosan-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
+        baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
+        const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
         drawContent(item.name);
       };
 
@@ -2699,7 +2699,7 @@ class ThreeEngine {
     }
   }
 
-  extractCableMaterial(model: THREE.Object3D, targetMatName = 'HD.cable'): THREE.MeshStandardMaterial {
+  extractCableMaterial(model: THREE.Object3D, targetMatName = 'doosan.cable'): THREE.MeshStandardMaterial {
     let foundMat: any = null;
     let fallbackCableMeshMat: any = null;
     const targetLower = targetMatName.toLowerCase();
@@ -2742,7 +2742,7 @@ class ThreeEngine {
     if (!cableConfig || !cableConfig.enabled) return;
 
     const prefix = cableConfig.prefix || 'hose';
-    const baseMaterial = this.extractCableMaterial(model, cableConfig.material || 'HD.cable');
+    const baseMaterial = this.extractCableMaterial(model, cableConfig.material || 'doosan.cable');
     const customItems = Array.isArray(cableConfig.items) ? cableConfig.items : [];
 
     const maxIndex = cableConfig.count > 0 ? cableConfig.count : Math.max(customItems.length, 10);
@@ -5107,7 +5107,7 @@ class ThreeEngine {
 
     this.statusHudEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(0,173,29,0.4);">
-        <span style="font-weight:700;color:var(--color-doosan-secondary);font-size:13px;">JOINT STATUS &amp; CALIBRATOR</span>
+        <span style="font-weight:700;color:var(--color-secondary);font-size:13px;">JOINT STATUS &amp; CALIBRATOR</span>
         <span style="color:#94a3b8;font-size:11px;">${this.currentFPS} FPS (F2 숨김)</span>
       </div>
       ${collisionAlert}

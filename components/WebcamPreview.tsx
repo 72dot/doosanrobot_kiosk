@@ -2,12 +2,10 @@
 
 import { useEffect, useRef } from 'react';
 import { appController } from '../lib/app-controller';
-import { useViewerStore } from '../store/useViewerStore';
 
 export function WebcamPreview() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const { isOverlayOpen } = useViewerStore();
 
   useEffect(() => {
     if (videoRef.current && canvasRef.current) {

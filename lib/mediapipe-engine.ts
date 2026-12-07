@@ -46,7 +46,6 @@ export class MediaPipeEngine {
   private drawingUtils: DrawingUtils | null = null;
   public smoothers = { "Left": new MultiLandmarkSmoother(), "Right": new MultiLandmarkSmoother() };
   private isLoaded = false;
-  private canvasCtx: CanvasRenderingContext2D | null = null;
 
   async load(onProgress: (p: number) => void) {
       const _warn = console.warn;
@@ -88,7 +87,6 @@ export class MediaPipeEngine {
   }
 
   setCanvasContext(ctx: CanvasRenderingContext2D) {
-      this.canvasCtx = ctx;
       this.drawingUtils = new DrawingUtils(ctx);
   }
 

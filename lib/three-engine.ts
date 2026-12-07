@@ -2,8 +2,6 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
 import { OBB } from 'three/addons/math/OBB.js';
-import { HorizontalBlurShader } from 'three/addons/shaders/HorizontalBlurShader.js';
-import { VerticalBlurShader } from 'three/addons/shaders/VerticalBlurShader.js';
 import {
   EffectComposer as PPComposer,
   RenderPass as PPRenderPass,
@@ -22,11 +20,13 @@ import {
   ASSETS_BASE_URL,
   DEFAULT_BASE_PLATE_CONFIG,
   DEFAULT_CABLES_CONFIG,
+  DEFAULT_CABLES_COLLISION_CONFIG,
   DEFAULT_PISTONS_CONFIG,
   DEFAULT_COLLISION_CONFIG,
   DEFAULT_LED_CONFIG,
   LedConfig,
   CablesConfig,
+  CablesCollisionConfig,
   CableItemConfig,
   PistonsConfig,
   PistonItemConfig,
@@ -35,7 +35,7 @@ import {
   JointTelemetry,
   MenuFloorConfig
 } from './config';
-import { CanvasTextScramble, TitleTextScramble } from './text-scramble';
+import { CanvasTextScramble } from './text-scramble';
 import { useViewerStore } from '../store/useViewerStore';
 import { handEngine } from './hand-engine';
 import { resolveCssColor } from './color-utils';
@@ -112,7 +112,6 @@ export class DigitalGlitchEffect extends Effect {
   private seedYUniform: THREE.Uniform<number>;
   private distortionXUniform: THREE.Uniform<number>;
   private distortionYUniform: THREE.Uniform<number>;
-  private colSUniform: THREE.Uniform<number>;
 
   constructor() {
     const activeUniform = new THREE.Uniform(0.0);
@@ -147,7 +146,6 @@ export class DigitalGlitchEffect extends Effect {
     this.seedYUniform = seedYUniform;
     this.distortionXUniform = distortionXUniform;
     this.distortionYUniform = distortionYUniform;
-    this.colSUniform = colSUniform;
   }
 
   setActive(active: boolean) {
@@ -376,6 +374,199 @@ class PartCollisionCollider {
   public dispose(): void {
     this.nodes = [];
   }
+
+  private closestStack = new Int32Array(256);
+
+  /**
+   * 로컬 공간 점 (lx, ly, lz)로부터 maxRadius 이내의 가장 가까운 메쉬 표면 점과 외향 법선 탐색 (Zero-Allocation)
+   * - prevLx/Y/Z(이전 프레임 안전 위치)를 함께 전달하면, 메쉬 내부로 고속 진입한 경우에도
+   *   반대쪽 면이 아닌 진입 전 바깥 표면 방향으로 정확히 복원한다.
+   */
+  public findClosestSurfacePoint(
+    lx: number, ly: number, lz: number,
+    maxRadius: number,
+    prevLx: number, prevLy: number, prevLz: number,
+    hasPrev: boolean,
+    out: {
+      hit: boolean;
+      inside: boolean;
+      distSq: number;
+      cx: number; cy: number; cz: number;
+      nx: number; ny: number; nz: number;
+    }
+  ): boolean {
+    out.hit = false;
+    out.inside = false;
+    let bestDistSq = maxRadius * maxRadius;
+    if (this.nodes.length === 0) return false;
+
+    const nodes = this.nodes;
+    const verts = this.triVertices;
+    const indices = this.triIndices;
+    const stack = this.closestStack;
+
+    // 루트 노드 AABB 검사
+    const root = nodes[0];
+    const rdx = lx < root.minX ? root.minX - lx : (lx > root.maxX ? lx - root.maxX : 0);
+    const rdy = ly < root.minY ? root.minY - ly : (ly > root.maxY ? ly - root.maxY : 0);
+    const rdz = lz < root.minZ ? root.minZ - lz : (lz > root.maxZ ? lz - root.maxZ : 0);
+    if (rdx * rdx + rdy * rdy + rdz * rdz > bestDistSq) return false;
+
+    let bestAx = 0, bestAy = 0, bestAz = 0;
+    let bestBx = 0, bestBy = 0, bestBz = 0;
+    let bestCx = 0, bestCy = 0, bestCz = 0;
+    let bestPx = 0, bestPy = 0, bestPz = 0;
+
+    stack[0] = 0;
+    let sp = 1;
+
+    while (sp > 0) {
+      sp--;
+      const node = nodes[stack[sp]];
+      if (node.left === -1) {
+        for (let i = node.triStart; i < node.triStart + node.triCount; i++) {
+          const base = indices[i] * 9;
+          const ax = verts[base],     ay = verts[base + 1], az = verts[base + 2];
+          const bx = verts[base + 3], by = verts[base + 4], bz = verts[base + 5];
+          const cx = verts[base + 6], cy = verts[base + 7], cz = verts[base + 8];
+
+          // Point-Triangle Closest Point (Ericson algorithm)
+          const abx = bx - ax, aby = by - ay, abz = bz - az;
+          const acx = cx - ax, acy = cy - ay, acz = cz - az;
+          const apx = lx - ax, apy = ly - ay, apz = lz - az;
+
+          const d1 = abx * apx + aby * apy + abz * apz;
+          const d2 = acx * apx + acy * apy + acz * apz;
+          let qx: number, qy: number, qz: number;
+
+          if (d1 <= 0 && d2 <= 0) {
+            qx = ax; qy = ay; qz = az;
+          } else {
+            const bpx = lx - bx, bpy = ly - by, bpz = lz - bz;
+            const d3 = abx * bpx + aby * bpy + abz * bpz;
+            const d4 = acx * bpx + acy * bpy + acz * bpz;
+            if (d3 >= 0 && d4 <= d3) {
+              qx = bx; qy = by; qz = bz;
+            } else {
+              const vc = d1 * d4 - d3 * d2;
+              if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+                const v = d1 / (d1 - d3);
+                qx = ax + v * abx; qy = ay + v * aby; qz = az + v * abz;
+              } else {
+                const cpx = lx - cx, cpy = ly - cy, cpz = lz - cz;
+                const d5 = abx * cpx + aby * cpy + abz * cpz;
+                const d6 = acx * cpx + acy * cpy + acz * cpz;
+                if (d6 >= 0 && d5 <= d6) {
+                  qx = cx; qy = cy; qz = cz;
+                } else {
+                  const vb = d5 * d2 - d1 * d6;
+                  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+                    const w = d2 / (d2 - d6);
+                    qx = ax + w * acx; qy = ay + w * acy; qz = az + w * acz;
+                  } else {
+                    const va = d3 * d6 - d5 * d4;
+                    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+                      const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                      qx = bx + w * (cx - bx); qy = by + w * (cy - by); qz = bz + w * (cz - bz);
+                    } else {
+                      const denom = 1.0 / (va + vb + vc);
+                      const v = vb * denom;
+                      const w = vc * denom;
+                      qx = ax + abx * v + acx * w;
+                      qy = ay + aby * v + acy * w;
+                      qz = az + abz * v + acz * w;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const dSq = (lx - qx) * (lx - qx) + (ly - qy) * (ly - qy) + (lz - qz) * (lz - qz);
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestPx = qx; bestPy = qy; bestPz = qz;
+            bestAx = ax; bestAy = ay; bestAz = az;
+            bestBx = bx; bestBy = by; bestBz = bz;
+            bestCx = cx; bestCy = cy; bestCz = cz;
+            out.hit = true;
+          }
+        }
+      } else {
+        const leftNode = nodes[node.left];
+        const ldx = lx < leftNode.minX ? leftNode.minX - lx : (lx > leftNode.maxX ? lx - leftNode.maxX : 0);
+        const ldy = ly < leftNode.minY ? leftNode.minY - ly : (ly > leftNode.maxY ? ly - leftNode.maxY : 0);
+        const ldz = lz < leftNode.minZ ? leftNode.minZ - lz : (lz > leftNode.maxZ ? lz - leftNode.maxZ : 0);
+        const lDistSq = ldx * ldx + ldy * ldy + ldz * ldz;
+
+        const rightNode = nodes[node.right];
+        const rx = lx < rightNode.minX ? rightNode.minX - lx : (lx > rightNode.maxX ? lx - rightNode.maxX : 0);
+        const ry = ly < rightNode.minY ? rightNode.minY - ly : (ly > rightNode.maxY ? ly - rightNode.maxY : 0);
+        const rz = lz < rightNode.minZ ? rightNode.minZ - lz : (lz > rightNode.maxZ ? lz - rightNode.maxZ : 0);
+        const rDistSq = rx * rx + ry * ry + rz * rz;
+
+        // 더 가까운 자식 노드를 나중에 푸시(= 먼저 방문)해 bestDistSq 조기 축소
+        if (lDistSq < rDistSq) {
+          if (rDistSq <= bestDistSq && sp < stack.length) stack[sp++] = node.right;
+          if (lDistSq <= bestDistSq && sp < stack.length) stack[sp++] = node.left;
+        } else {
+          if (lDistSq <= bestDistSq && sp < stack.length) stack[sp++] = node.left;
+          if (rDistSq <= bestDistSq && sp < stack.length) stack[sp++] = node.right;
+        }
+      }
+    }
+
+    if (!out.hit) return false;
+
+    out.distSq = bestDistSq;
+    out.cx = bestPx; out.cy = bestPy; out.cz = bestPz;
+
+    let dx = lx - bestPx, dy = ly - bestPy, dz = lz - bestPz;
+    const dist = Math.sqrt(bestDistSq);
+
+    // 삼각형 면 법선 계산
+    const e1x = bestBx - bestAx, e1y = bestBy - bestAy, e1z = bestBz - bestAz;
+    const e2x = bestCx - bestAx, e2y = bestCy - bestAy, e2z = bestCz - bestAz;
+    let tnx = e1y * e2z - e1z * e2y;
+    let tny = e1z * e2x - e1x * e2z;
+    let tnz = e1x * e2y - e1y * e2x;
+    const tnLen = Math.hypot(tnx, tny, tnz);
+    if (tnLen > 1e-8) {
+      tnx /= tnLen; tny /= tnLen; tnz /= tnLen;
+    }
+
+    if (hasPrev && tnLen > 1e-8) {
+      const dDotTn = dx * tnx + dy * tny + dz * tnz;
+      if (dDotTn < -1e-6) {
+        const pdx = prevLx - bestPx, pdy = prevLy - bestPy, pdz = prevLz - bestPz;
+        const pLen = Math.hypot(pdx, pdy, pdz);
+        // 이전 안전 위치가 삼각형 바깥쪽(앞면)에 가까이 있었는데 뒷면으로 넘어간 경우에만 내부 침투 판정
+        if (pLen > 1e-6 && pLen < maxRadius * 1.1 && (pdx * tnx + pdy * tny + pdz * tnz) > 0) {
+          out.inside = true;
+          out.nx = tnx; out.ny = tny; out.nz = tnz;
+          return true;
+        }
+      }
+    }
+
+    if (dist > 1e-6) {
+      out.nx = dx / dist;
+      out.ny = dy / dist;
+      out.nz = dz / dist;
+    } else if (tnLen > 1e-8) {
+      if (hasPrev) {
+        const pdx = prevLx - bestPx, pdy = prevLy - bestPy, pdz = prevLz - bestPz;
+        if (tnx * pdx + tny * pdy + tnz * pdz < 0) {
+          tnx = -tnx; tny = -tny; tnz = -tnz;
+        }
+      }
+      out.nx = tnx; out.ny = tny; out.nz = tnz;
+    } else {
+      out.nx = 0; out.ny = 1; out.nz = 0;
+    }
+
+    return true;
+  }
 }
 
 /**
@@ -472,7 +663,26 @@ function trianglesIntersect(
   return false;
 }
 
+interface HoseColliderContext {
+  id: string;
+  collider: PartCollisionCollider;
+  rootToJoint: THREE.Matrix4;
+  jointToRoot: THREE.Matrix4;
+  minX: number; minY: number; minZ: number;
+  maxX: number; maxY: number; maxZ: number;
+  scaleAvg: number;
+}
+
+const _hoseClosestOut = {
+  hit: false,
+  inside: false,
+  distSq: 0,
+  cx: 0, cy: 0, cz: 0,
+  nx: 0, ny: 0, nz: 0
+};
+
 class HighPerfDynamicHose {
+  public readonly name: string;
   private rootModel: THREE.Object3D;
   private anchorStart: THREE.Object3D;
   private anchorEnd: THREE.Object3D;
@@ -486,10 +696,21 @@ class HighPerfDynamicHose {
   private tension: number;
   private startTension: number;
   private endTension: number;
+  private collisionConfig: CablesCollisionConfig;
+
+  private nodeCount: number;
+  private positions: Float32Array;
+  private prevPositions: Float32Array;
+  private bezierTargets: Float32Array;
+  private restSegLens: Float32Array;
+  private restTotalLength = 0;
+  private splinePoints: THREE.Vector3[];
+  private splineCurve: THREE.CatmullRomCurve3;
+  private attachedJointStart: string | null = null;
+  private attachedJointEnd: string | null = null;
 
   private localAxisStart = new THREE.Vector3(0, 1, 0);
   private localAxisEnd = new THREE.Vector3(0, 1, 0);
-  private localRefAxis = new THREE.Vector3(1, 0, 0);
 
   private posAttr: THREE.BufferAttribute;
   private normAttr: THREE.BufferAttribute;
@@ -499,6 +720,7 @@ class HighPerfDynamicHose {
   private cosTable: Float32Array;
   private sinTable: Float32Array;
 
+  private samplePoints: THREE.Vector3[];
   private tangents: THREE.Vector3[];
   private normals: THREE.Vector3[];
   private binormals: THREE.Vector3[];
@@ -510,9 +732,16 @@ class HighPerfDynamicHose {
   private vEnd = new THREE.Vector3();
   private dirStart = new THREE.Vector3();
   private dirEnd = new THREE.Vector3();
-  private refStart = new THREE.Vector3();
   private pCurr = new THREE.Vector3();
   private rotAxis = new THREE.Vector3();
+  private prevTangent0 = new THREE.Vector3();
+  private prevNormal0 = new THREE.Vector3();
+  private hasPrevFrame = false;
+  private frameQuat = new THREE.Quaternion();
+  private rmfV1 = new THREE.Vector3();
+  private rmfV2 = new THREE.Vector3();
+  private rmfRL = new THREE.Vector3();
+  private rmfTL = new THREE.Vector3();
 
   constructor(options: {
     name: string;
@@ -526,7 +755,9 @@ class HighPerfDynamicHose {
     tension?: number;
     startTension?: number;
     endTension?: number;
+    collision?: Partial<CablesCollisionConfig>;
   }) {
+    this.name = options.name;
     this.rootModel = options.rootModel;
     this.anchorStart = options.anchorStart;
     this.anchorEnd = options.anchorEnd;
@@ -536,6 +767,19 @@ class HighPerfDynamicHose {
     this.tension = options.tension ?? 0.45;
     this.startTension = options.startTension ?? this.tension;
     this.endTension = options.endTension ?? this.tension;
+    this.collisionConfig = { ...DEFAULT_CABLES_COLLISION_CONFIG, ...(options.collision || {}) };
+
+    this.attachedJointStart = this.findAttachedJointId(this.anchorStart);
+    this.attachedJointEnd = this.findAttachedJointId(this.anchorEnd);
+
+    this.nodeCount = Math.max(8, Math.round(this.collisionConfig.subdivisions ?? 28)) + 1;
+    const vecLen = this.nodeCount * 3;
+    this.positions = new Float32Array(vecLen);
+    this.prevPositions = new Float32Array(vecLen);
+    this.bezierTargets = new Float32Array(vecLen);
+    this.restSegLens = new Float32Array(this.nodeCount - 1);
+    this.splinePoints = Array.from({ length: this.nodeCount }, () => new THREE.Vector3());
+    this.splineCurve = new THREE.CatmullRomCurve3(this.splinePoints, false, 'centripetal', 0.5);
 
     this.curve = new THREE.CubicBezierCurve3(
       new THREE.Vector3(),
@@ -545,6 +789,7 @@ class HighPerfDynamicHose {
     );
 
     const pointCount = this.tubularSegments + 1;
+    this.samplePoints = Array.from({ length: pointCount }, () => new THREE.Vector3());
     this.tangents = Array.from({ length: pointCount }, () => new THREE.Vector3());
     this.normals = Array.from({ length: pointCount }, () => new THREE.Vector3());
     this.binormals = Array.from({ length: pointCount }, () => new THREE.Vector3());
@@ -558,6 +803,7 @@ class HighPerfDynamicHose {
     }
 
     this.updateCurveControlPoints();
+    this.initRestStateFromBezier();
 
     this.geometry = new THREE.TubeGeometry(
       this.curve,
@@ -581,6 +827,275 @@ class HighPerfDynamicHose {
     this.update();
   }
 
+  private findAttachedJointId(node: THREE.Object3D): string | null {
+    let curr: THREE.Object3D | null = node;
+    while (curr && curr !== this.rootModel) {
+      if (curr.name && curr.name.endsWith('_joint')) {
+        return curr.name;
+      }
+      curr = curr.parent;
+    }
+    return null;
+  }
+
+  private initRestStateFromBezier(): void {
+    const tmp = new THREE.Vector3();
+    for (let i = 0; i < this.nodeCount; i++) {
+      const u = i / (this.nodeCount - 1);
+      this.curve.getPointAt(u, tmp);
+      const base = i * 3;
+      this.positions[base] = tmp.x;
+      this.positions[base + 1] = tmp.y;
+      this.positions[base + 2] = tmp.z;
+      this.splinePoints[i].copy(tmp);
+    }
+    this.prevPositions.set(this.positions);
+
+    let totalLen = 0;
+    for (let i = 0; i < this.nodeCount - 1; i++) {
+      const b0 = i * 3;
+      const b1 = (i + 1) * 3;
+      const len = Math.hypot(
+        this.positions[b1] - this.positions[b0],
+        this.positions[b1 + 1] - this.positions[b0 + 1],
+        this.positions[b1 + 2] - this.positions[b0 + 2]
+      );
+      this.restSegLens[i] = Math.max(1e-5, len);
+      totalLen += this.restSegLens[i];
+    }
+    this.restTotalLength = totalLen;
+  }
+
+  public recalibrateRestBaseline(contexts: HoseColliderContext[], floorLocalY: number | null): void {
+    if (contexts.length === 0) return;
+    // 초기 자세에서 파츠와 미세하게 겹친 구간을 밀어낸 뒤 기준 길이 재보정
+    this.solvePhysics(contexts, floorLocalY);
+    let totalLen = 0;
+    for (let i = 0; i < this.nodeCount - 1; i++) {
+      const b0 = i * 3;
+      const b1 = (i + 1) * 3;
+      const len = Math.hypot(
+        this.positions[b1] - this.positions[b0],
+        this.positions[b1 + 1] - this.positions[b0 + 1],
+        this.positions[b1 + 2] - this.positions[b0 + 2]
+      );
+      if (len > this.restSegLens[i]) {
+        this.restSegLens[i] = len;
+      }
+      totalLen += this.restSegLens[i];
+    }
+    this.restTotalLength = totalLen;
+    this.prevPositions.set(this.positions);
+  }
+
+  public getNodeCount(): number {
+    return this.nodeCount;
+  }
+
+  public getRadius(): number {
+    return this.radius;
+  }
+
+  public getPositionsBuffer(): Float32Array {
+    return this.positions;
+  }
+
+  public solvePhysics(
+    contexts: HoseColliderContext[],
+    floorLocalY: number | null
+  ): void {
+    this.updateCurveControlPoints();
+
+    if (contexts.length === 0) {
+      this.initRestStateFromBezier();
+      return;
+    }
+
+    const N = this.nodeCount;
+    const pos = this.positions;
+    const prev = this.prevPositions;
+    const rest = this.restSegLens;
+    const conf = this.collisionConfig;
+
+    const iterations = Math.max(4, Math.round(conf.iterations ?? 12));
+    const margin = Math.max(0, Number(conf.surfaceMargin ?? 0.004));
+    const minDist = this.radius + margin;
+    const stiffness = THREE.MathUtils.clamp(Number(conf.stiffness ?? 0.95), 0.1, 1.0);
+    const clearance = Math.max(0, Math.round(conf.anchorClearanceNodes ?? 2));
+
+    // 1. 현재 앵커 기준 이상적인 탄성 베지어 곡선(Rest Elastic Shape) 샘플링
+    const bTargets = this.bezierTargets;
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1);
+      this.curve.getPointAt(u, this.pCurr);
+      const b = i * 3;
+      bTargets[b] = this.pCurr.x;
+      bTargets[b + 1] = this.pCurr.y;
+      bTargets[b + 2] = this.pCurr.z;
+    }
+
+    // 이전 프레임 안전 위치(prev)에서 탄성 목표 곡선 방향으로 준정적(Quasi-static) 복원
+    const initPull = 0.65 * stiffness;
+    pos[0] = this.vStart.x;
+    pos[1] = this.vStart.y;
+    pos[2] = this.vStart.z;
+
+    const lastIdx = (N - 1) * 3;
+    pos[lastIdx] = this.vEnd.x;
+    pos[lastIdx + 1] = this.vEnd.y;
+    pos[lastIdx + 2] = this.vEnd.z;
+
+    for (let i = 1; i < N - 1; i++) {
+      const b = i * 3;
+      const isEndpointZone = i <= clearance || i >= N - 1 - clearance;
+      const pull = isEndpointZone ? Math.max(initPull, 0.85) : initPull;
+      pos[b]     = prev[b]     + (bTargets[b] - prev[b]) * pull;
+      pos[b + 1] = prev[b + 1] + (bTargets[b + 1] - prev[b + 1]) * pull;
+      pos[b + 2] = prev[b + 2] + (bTargets[b + 2] - prev[b + 2]) * pull;
+    }
+
+    // 2. 준정적 탄성 솔버 (형상 탄성 복원 + 비신축 거리 제약 + 끝단 포함 굽힘 스무딩 + BVH 표면 투영)
+    const shapePull = stiffness * 0.22;
+    const endShapePull = Math.min(0.85, stiffness * 0.65);
+    for (let iter = 0; iter < iterations; iter++) {
+      // (a) 탄성 형상 복원 (양 끝 커넥터 인접부는 출발 방향을 강하게 유지해 쭈글거림 방지)
+      for (let i = 1; i < N - 1; i++) {
+        const b = i * 3;
+        const p = (i <= clearance || i >= N - 1 - clearance) ? endShapePull : shapePull;
+        pos[b]     += (bTargets[b] - pos[b]) * p;
+        pos[b + 1] += (bTargets[b + 1] - pos[b + 1]) * p;
+        pos[b + 2] += (bTargets[b + 2] - pos[b + 2]) * p;
+      }
+
+      // (b) 비신축 거리 제약 (Ping-Pong Gauss-Seidel)
+      const forward = (iter & 1) === 0;
+      for (let step = 0; step < N - 1; step++) {
+        const i = forward ? step : (N - 2 - step);
+        const i0 = i * 3;
+        const i1 = (i + 1) * 3;
+        const dx = pos[i1] - pos[i0];
+        const dy = pos[i1 + 1] - pos[i0 + 1];
+        const dz = pos[i1 + 2] - pos[i0 + 2];
+        const len = Math.hypot(dx, dy, dz);
+        if (len < 1e-8) continue;
+
+        const diff = (len - rest[i]) / len;
+        const w0 = i === 0 ? 0.0 : 1.0;
+        const w1 = i + 1 === N - 1 ? 0.0 : 1.0;
+        const wSum = w0 + w1;
+        if (wSum <= 0) continue;
+
+        const corr = diff / wSum;
+        if (w0 > 0) {
+          pos[i0]     += dx * corr * w0;
+          pos[i0 + 1] += dy * corr * w0;
+          pos[i0 + 2] += dz * corr * w0;
+        }
+        if (w1 > 0) {
+          pos[i1]     -= dx * corr * w1;
+          pos[i1 + 1] -= dy * corr * w1;
+          pos[i1 + 2] -= dz * corr * w1;
+        }
+      }
+
+      // (c) 굽힘 탄성 스무딩 (i=1, N-2 끝단까지 포함해 양 끝 지점 쭈글거림 억제)
+      const bendBlend = stiffness * 0.25;
+      for (let i = 1; i < N - 1; i++) {
+        const bPrev = (i - 1) * 3;
+        const b = i * 3;
+        const bNext = (i + 1) * 3;
+        const mx = (pos[bPrev] + pos[bNext]) * 0.5;
+        const my = (pos[bPrev + 1] + pos[bNext + 1]) * 0.5;
+        const mz = (pos[bPrev + 2] + pos[bNext + 2]) * 0.5;
+        pos[b]     += (mx - pos[b]) * bendBlend;
+        pos[b + 1] += (my - pos[b + 1]) * bendBlend;
+        pos[b + 2] += (mz - pos[b + 2]) * bendBlend;
+      }
+
+      // (d) 로봇 파츠 BVH 표면 접촉 투영 (Rigid Surface Contact Projection)
+      for (let i = 1; i < N - 1; i++) {
+        const b = i * 3;
+        let px = pos[b], py = pos[b + 1], pz = pos[b + 2];
+        const prx = prev[b], pry = prev[b + 1], prz = prev[b + 2];
+
+        for (let c = 0; c < contexts.length; c++) {
+          const ctx = contexts[c];
+          if (i <= clearance && ctx.id === this.attachedJointStart) continue;
+          if (i >= N - 1 - clearance && ctx.id === this.attachedJointEnd) continue;
+
+          if (
+            px < ctx.minX - minDist || px > ctx.maxX + minDist ||
+            py < ctx.minY - minDist || py > ctx.maxY + minDist ||
+            pz < ctx.minZ - minDist || pz > ctx.maxZ + minDist
+          ) {
+            continue;
+          }
+
+          const rtj = ctx.rootToJoint.elements;
+          const lx = rtj[0] * px + rtj[4] * py + rtj[8] * pz + rtj[12];
+          const ly = rtj[1] * px + rtj[5] * py + rtj[9] * pz + rtj[13];
+          const lz = rtj[2] * px + rtj[6] * py + rtj[10] * pz + rtj[14];
+
+          const plx = rtj[0] * prx + rtj[4] * pry + rtj[8] * prz + rtj[12];
+          const ply = rtj[1] * prx + rtj[5] * pry + rtj[9] * prz + rtj[13];
+          const plz = rtj[2] * prx + rtj[6] * pry + rtj[10] * prz + rtj[14];
+
+          const localMinDist = minDist / ctx.scaleAvg;
+          const searchRadius = localMinDist * 1.6;
+
+          if (!ctx.collider.findClosestSurfacePoint(lx, ly, lz, searchRadius, plx, ply, plz, true, _hoseClosestOut)) {
+            continue;
+          }
+
+          const distLocal = Math.sqrt(_hoseClosestOut.distSq);
+          if (!_hoseClosestOut.inside && distLocal >= localMinDist) {
+            continue;
+          }
+
+          const jtr = ctx.jointToRoot.elements;
+          const sx = jtr[0] * _hoseClosestOut.cx + jtr[4] * _hoseClosestOut.cy + jtr[8] * _hoseClosestOut.cz + jtr[12];
+          const sy = jtr[1] * _hoseClosestOut.cx + jtr[5] * _hoseClosestOut.cy + jtr[9] * _hoseClosestOut.cz + jtr[13];
+          const sz = jtr[2] * _hoseClosestOut.cx + jtr[6] * _hoseClosestOut.cy + jtr[10] * _hoseClosestOut.cz + jtr[14];
+
+          let rnx = jtr[0] * _hoseClosestOut.nx + jtr[4] * _hoseClosestOut.ny + jtr[8] * _hoseClosestOut.nz;
+          let rny = jtr[1] * _hoseClosestOut.nx + jtr[5] * _hoseClosestOut.ny + jtr[9] * _hoseClosestOut.nz;
+          let rnz = jtr[2] * _hoseClosestOut.nx + jtr[6] * _hoseClosestOut.ny + jtr[10] * _hoseClosestOut.nz;
+          const rnLen = Math.hypot(rnx, rny, rnz);
+          if (rnLen < 1e-8) continue;
+          rnx /= rnLen; rny /= rnLen; rnz /= rnLen;
+
+          px = sx + rnx * minDist;
+          py = sy + rny * minDist;
+          pz = sz + rnz * minDist;
+        }
+
+        // 바닥면(base_plate) 위 유지
+        if (floorLocalY !== null && py < floorLocalY + minDist) {
+          py = floorLocalY + minDist;
+        }
+
+        pos[b] = px; pos[b + 1] = py; pos[b + 2] = pz;
+      }
+
+      // (e) 양 끝 앵커 재고정
+      pos[0] = this.vStart.x; pos[1] = this.vStart.y; pos[2] = this.vStart.z;
+      pos[lastIdx] = this.vEnd.x; pos[lastIdx + 1] = this.vEnd.y; pos[lastIdx + 2] = this.vEnd.z;
+    }
+
+    prev.set(pos);
+  }
+
+  public rebuildTubeFromSpline(): void {
+    const N = this.nodeCount;
+    for (let i = 0; i < N; i++) {
+      const b = i * 3;
+      this.splinePoints[i].set(this.positions[b], this.positions[b + 1], this.positions[b + 2]);
+    }
+    this.splineCurve.updateArcLengths();
+    this.computeFramesOnCurve(this.splineCurve);
+    this.fillGeometryFromSamples();
+  }
+
   private updateCurveControlPoints(): void {
     this.rootModel.updateWorldMatrix(true, false);
     this.anchorStart.updateWorldMatrix(true, false);
@@ -593,62 +1108,139 @@ class HighPerfDynamicHose {
     this.vStart.setFromMatrixPosition(this.relMatrixStart);
     this.vEnd.setFromMatrixPosition(this.relMatrixEnd);
 
+    // 시작/끝 앵커의 케이블 생성 진행방향(+Y)만 고정 (진행방향축 중심 롤 회전은 스위블로 자유 회전)
     this.dirStart.copy(this.localAxisStart).transformDirection(this.relMatrixStart);
     this.dirEnd.copy(this.localAxisEnd).transformDirection(this.relMatrixEnd);
 
-    this.refStart.copy(this.localRefAxis).transformDirection(this.relMatrixStart);
-
     const dist = this.vStart.distanceTo(this.vEnd);
-    const handleLengthStart = Math.max(dist * this.startTension, this.radius * 0.5);
-    const handleLengthEnd = Math.max(dist * this.endTension, this.radius * 0.5);
+    const minHandle = this.radius * 0.5;
+    let handleLengthStart = Math.max(dist * this.startTension, minHandle);
+    let handleLengthEnd = Math.max(dist * this.endTension, minHandle);
 
     this.curve.v0.copy(this.vStart);
+    this.curve.v3.copy(this.vEnd);
+
+    // 등길이(Constant-Length) 탄성 베지어 핸들 보정:
+    // 관절 회전으로 양 끝이 가까워져도 목표 곡선 길이가 restTotalLength를 유지하도록 아치를 자연스럽게 팽창시켜
+    // 남는 길이로 인한 지그재그 좌굴(Buckling) 및 끝단 꼬임을 원천 차단
+    if (this.restTotalLength > 1e-4) {
+      if (dist < this.restTotalLength * 0.995) {
+        const wS = Math.max(this.startTension, 0.05);
+        const wE = Math.max(this.endTension, 0.05);
+        const avgW = (wS + wE) * 0.5;
+        let lo = minHandle / Math.max(wS, wE);
+        let hi = Math.max(this.restTotalLength * 0.95, dist * avgW * 2.2) / avgW;
+        for (let k = 0; k < 8; k++) {
+          const mid = (lo + hi) * 0.5;
+          this.curve.v1.copy(this.vStart).addScaledVector(this.dirStart, Math.max(mid * wS, minHandle));
+          this.curve.v2.copy(this.vEnd).addScaledVector(this.dirEnd, Math.max(mid * wE, minHandle));
+          this.curve.updateArcLengths();
+          if (this.curve.getLength() < this.restTotalLength) {
+            lo = mid;
+          } else {
+            hi = mid;
+          }
+        }
+        const bestScale = (lo + hi) * 0.5;
+        handleLengthStart = Math.max(bestScale * wS, minHandle);
+        handleLengthEnd = Math.max(bestScale * wE, minHandle);
+      } else {
+        handleLengthStart = minHandle;
+        handleLengthEnd = minHandle;
+      }
+    }
+
     this.curve.v1.copy(this.vStart).addScaledVector(this.dirStart, handleLengthStart);
     this.curve.v2.copy(this.vEnd).addScaledVector(this.dirEnd, handleLengthEnd);
-    this.curve.v3.copy(this.vEnd);
+    this.curve.updateArcLengths();
   }
 
-  private computeFrames(): void {
+  private computeFramesOnCurve(targetCurve: THREE.Curve<THREE.Vector3>): void {
     const segments = this.tubularSegments;
 
     for (let i = 0; i <= segments; i++) {
-      this.curve.getTangentAt(i / segments, this.tangents[i]);
+      const u = i / segments;
+      targetCurve.getPointAt(u, this.samplePoints[i]);
+      targetCurve.getTangentAt(u, this.tangents[i]).normalize();
     }
 
+    // 1. 시작점 스위블 프레임(Temporal Parallel Transport):
+    //    앵커의 진행방향축(t0) 롤 회전에 묶이지 않고, 직전 프레임 법선을 최단 회전으로 이송해 꼬임 및 180° 반전 방지
     const t0 = this.tangents[0];
-    this.normals[0].crossVectors(t0, this.refStart);
-    if (this.normals[0].lengthSq() < 1e-6) {
-      this.refStart.set(0, 1, 0);
-      if (Math.abs(t0.y) > 0.9) this.refStart.set(1, 0, 0);
-      this.normals[0].crossVectors(t0, this.refStart);
+    if (!this.hasPrevFrame) {
+      this.rotAxis.set(Math.abs(t0.y) > 0.9 ? 1 : 0, Math.abs(t0.y) > 0.9 ? 0 : 1, 0);
+      this.normals[0].crossVectors(t0, this.rotAxis).normalize();
+      this.hasPrevFrame = true;
+    } else {
+      const dot = THREE.MathUtils.clamp(this.prevTangent0.dot(t0), -1, 1);
+      if (dot > -0.9999) {
+        this.frameQuat.setFromUnitVectors(this.prevTangent0, t0);
+        this.normals[0].copy(this.prevNormal0).applyQuaternion(this.frameQuat);
+      } else {
+        this.normals[0].copy(this.prevNormal0);
+      }
+      // Gram-Schmidt 직교화 보정
+      const nDotT = this.normals[0].dot(t0);
+      this.normals[0].addScaledVector(t0, -nDotT);
+      if (this.normals[0].lengthSq() < 1e-8) {
+        this.rotAxis.set(Math.abs(t0.y) > 0.9 ? 1 : 0, Math.abs(t0.y) > 0.9 ? 0 : 1, 0);
+        this.normals[0].crossVectors(t0, this.rotAxis);
+      }
+      this.normals[0].normalize();
     }
-    this.normals[0].normalize();
+
+    this.prevTangent0.copy(t0);
+    this.prevNormal0.copy(this.normals[0]);
     this.binormals[0].crossVectors(t0, this.normals[0]).normalize();
 
-    for (let i = 1; i <= segments; i++) {
-      const prevT = this.tangents[i - 1];
-      const currT = this.tangents[i];
+    // 2. 곡선 전체 Double-Reflection RMF(Rotation Minimizing Frame):
+    //    시작~끝 전 구간에서 진행방향축 비틀림(Twist)을 0으로 유지하고 끝단 롤 회전도 자연스럽게 자유 회전
+    for (let i = 0; i < segments; i++) {
+      const xi = this.samplePoints[i];
+      const xiNext = this.samplePoints[i + 1];
+      const ti = this.tangents[i];
+      const tiNext = this.tangents[i + 1];
+      const ri = this.normals[i];
+      const riNext = this.normals[i + 1];
 
-      this.rotAxis.crossVectors(prevT, currT);
-      const axisLen = this.rotAxis.length();
+      this.rmfV1.subVectors(xiNext, xi);
+      const c1 = this.rmfV1.lengthSq();
 
-      if (axisLen > 1e-6) {
-        this.rotAxis.multiplyScalar(1 / axisLen);
-        const dot = THREE.MathUtils.clamp(prevT.dot(currT), -1, 1);
-        const theta = Math.acos(dot);
-        this.normals[i].copy(this.normals[i - 1]).applyAxisAngle(this.rotAxis, theta);
+      if (c1 > 1e-12) {
+        const invC1Two = 2 / c1;
+        this.rmfRL.copy(ri).addScaledVector(this.rmfV1, -invC1Two * this.rmfV1.dot(ri));
+        this.rmfTL.copy(ti).addScaledVector(this.rmfV1, -invC1Two * this.rmfV1.dot(ti));
+
+        this.rmfV2.subVectors(tiNext, this.rmfTL);
+        const c2 = this.rmfV2.lengthSq();
+        if (c2 > 1e-12) {
+          riNext.copy(this.rmfRL).addScaledVector(this.rmfV2, -(2 / c2) * this.rmfV2.dot(this.rmfRL));
+        } else {
+          riNext.copy(this.rmfRL);
+        }
       } else {
-        this.normals[i].copy(this.normals[i - 1]);
+        const dot = THREE.MathUtils.clamp(ti.dot(tiNext), -1, 1);
+        if (dot > -0.9999) {
+          this.frameQuat.setFromUnitVectors(ti, tiNext);
+          riNext.copy(ri).applyQuaternion(this.frameQuat);
+        } else {
+          riNext.copy(ri);
+        }
       }
 
-      this.binormals[i].crossVectors(currT, this.normals[i]).normalize();
+      // 누적 부동소수점 오차 제거용 직교화
+      const rDotT = riNext.dot(tiNext);
+      riNext.addScaledVector(tiNext, -rDotT);
+      if (riNext.lengthSq() < 1e-8) {
+        this.rotAxis.set(Math.abs(tiNext.y) > 0.9 ? 1 : 0, Math.abs(tiNext.y) > 0.9 ? 0 : 1, 0);
+        riNext.crossVectors(tiNext, this.rotAxis);
+      }
+      riNext.normalize();
+      this.binormals[i + 1].crossVectors(tiNext, riNext).normalize();
     }
   }
 
-  public update(): void {
-    this.updateCurveControlPoints();
-    this.computeFrames();
-
+  private fillGeometryFromSamples(): void {
     const segments = this.tubularSegments;
     const radial = this.radialSegments;
     const radius = this.radius;
@@ -656,8 +1248,7 @@ class HighPerfDynamicHose {
     let ptr = 0;
 
     for (let i = 0; i <= segments; i++) {
-      const u = i / segments;
-      this.curve.getPointAt(u, this.pCurr);
+      const p = this.samplePoints[i];
 
       const Nx = this.normals[i].x;
       const Ny = this.normals[i].y;
@@ -684,9 +1275,9 @@ class HighPerfDynamicHose {
         this.normArray[ptr + 1] = ny;
         this.normArray[ptr + 2] = nz;
 
-        this.posArray[ptr] = this.pCurr.x + radius * nx;
-        this.posArray[ptr + 1] = this.pCurr.y + radius * ny;
-        this.posArray[ptr + 2] = this.pCurr.z + radius * nz;
+        this.posArray[ptr] = p.x + radius * nx;
+        this.posArray[ptr + 1] = p.y + radius * ny;
+        this.posArray[ptr + 2] = p.z + radius * nz;
 
         ptr += 3;
       }
@@ -694,6 +1285,11 @@ class HighPerfDynamicHose {
 
     this.posAttr.needsUpdate = true;
     this.normAttr.needsUpdate = true;
+  }
+
+  public update(): void {
+    this.updateCurveControlPoints();
+    this.rebuildTubeFromSpline();
   }
 
   public dispose(): void {
@@ -716,8 +1312,8 @@ class HighPerfDynamicHose {
  */
 class DynamicPistonLink {
   public readonly id: string;
-  private readonly anchorA: THREE.Object3D;
-  private readonly anchorB: THREE.Object3D;
+  public readonly anchorA: THREE.Object3D;
+  public readonly anchorB: THREE.Object3D;
   private readonly restQuatA = new THREE.Quaternion();
   private readonly restQuatB = new THREE.Quaternion();
   private readonly restDirA = new THREE.Vector3();
@@ -1821,15 +2417,13 @@ class ThreeEngine {
   // ====================================================
   jointTelemetry: Record<string, JointTelemetry> = {};
   partColliders: Record<string, PartCollisionCollider> = {};
+  hosePartColliders: Record<string, PartCollisionCollider> = {};
   activeCollisionPairs: [string, string][] = [];
   pairMaskedTrianglesA = new Map<string, Set<number>>();
   pairMaskedTrianglesB = new Map<string, Set<number>>();
   isCalibrationBypass = false;
   lastCollisionPair: [string, string] | null = null;
 
-  private statusHudEl: HTMLDivElement | null = null;
-  private statusHudVisible = true;
-  private keydownHandler: (e: KeyboardEvent) => void;
   private bToAMatrix = new THREE.Matrix4();
   private invAMatrix = new THREE.Matrix4();
   private bvhStackA = new Int32Array(4096);
@@ -1995,12 +2589,6 @@ class ThreeEngine {
     this.viewerLightGroup.visible = false;
 
     this.resizeHandler = this.onWindowResize.bind(this);
-    this.keydownHandler = (e: KeyboardEvent) => {
-      if (e.key === 'F2' && VIEWER_CONFIG.visuals.status_hud?.allowHotkeyToggle !== false) {
-        e.preventDefault();
-        this.toggleStatusHud();
-      }
-    };
   }
 
   init(container: HTMLElement, handContainer?: HTMLElement | null) {
@@ -2127,14 +2715,12 @@ class ThreeEngine {
     }
 
     window.addEventListener('resize', this.resizeHandler);
-    window.addEventListener('keydown', this.keydownHandler);
 
     this.handCamera.aspect = window.innerWidth / window.innerHeight;
     this.handCamera.position.set(0, 0, 2.0);
     this.handCamera.updateProjectionMatrix();
     handEngine.init(this.handScene, this.handCamera);
 
-    this.initStatusHudDom();
 
     if (typeof window !== 'undefined') {
       (window as any).threeEngine = this;
@@ -2146,11 +2732,6 @@ class ThreeEngine {
   dispose() {
     if (this.animationId) cancelAnimationFrame(this.animationId);
     window.removeEventListener('resize', this.resizeHandler);
-    window.removeEventListener('keydown', this.keydownHandler);
-    if (this.statusHudEl && this.statusHudEl.parentNode) {
-      this.statusHudEl.parentNode.removeChild(this.statusHudEl);
-      this.statusHudEl = null;
-    }
     this.renderer?.dispose();
     this.handRenderer?.dispose();
     this.menuBokehEffect?.dispose();
@@ -2196,8 +2777,8 @@ class ThreeEngine {
     const vConf = config || (VIEWER_CONFIG.visuals as any).viewer_outline;
     if (vConf && this.viewerOutlineEffect) {
       if (vConf.edgeStrength !== undefined) this.viewerOutlineEffect.edgeStrength = Number(vConf.edgeStrength);
-      if (vConf.visibleEdgeColor) this.viewerOutlineEffect.visibleEdgeColor.set(vConf.visibleEdgeColor);
-      if (vConf.hiddenEdgeColor) this.viewerOutlineEffect.hiddenEdgeColor.set(vConf.hiddenEdgeColor);
+      if (vConf.visibleEdgeColor) this.viewerOutlineEffect.visibleEdgeColor.set(resolveCssColor(vConf.visibleEdgeColor, '#00ff24'));
+      if (vConf.hiddenEdgeColor) this.viewerOutlineEffect.hiddenEdgeColor.set(resolveCssColor(vConf.hiddenEdgeColor, '#00a141'));
       if (vConf.pulsePeriod !== undefined) {
         this.viewerOutlineEffect.pulseSpeed = Number(vConf.pulsePeriod) > 0 ? (1.0 / Number(vConf.pulsePeriod)) : 0.0;
       }
@@ -2206,8 +2787,8 @@ class ThreeEngine {
     const mConf = menuConfig || (VIEWER_CONFIG.visuals as any).menu_outline || vConf;
     if (mConf && this.menuOutlineEffect) {
       if (mConf.edgeStrength !== undefined) this.menuOutlineEffect.edgeStrength = Number(mConf.edgeStrength);
-      if (mConf.visibleEdgeColor) this.menuOutlineEffect.visibleEdgeColor.set(mConf.visibleEdgeColor);
-      if (mConf.hiddenEdgeColor) this.menuOutlineEffect.hiddenEdgeColor.set(mConf.hiddenEdgeColor);
+      if (mConf.visibleEdgeColor) this.menuOutlineEffect.visibleEdgeColor.set(resolveCssColor(mConf.visibleEdgeColor, '#00ff24'));
+      if (mConf.hiddenEdgeColor) this.menuOutlineEffect.hiddenEdgeColor.set(resolveCssColor(mConf.hiddenEdgeColor, '#ccfdd1'));
       if (mConf.pulsePeriod !== undefined) {
         this.menuOutlineEffect.pulseSpeed = Number(mConf.pulsePeriod) > 0 ? (1.0 / Number(mConf.pulsePeriod)) : 0.0;
       }
@@ -2414,10 +2995,8 @@ class ThreeEngine {
 
       const paintCardImage = (img: HTMLImageElement) => {
         const cornerRadius = 20; baseCtx.clearRect(0, 0, 512, 512); baseCtx.fillStyle = "rgba(255, 255, 255, 0.08)"; baseCtx.beginPath(); baseCtx.roundRect(0, 0, 512, 512, cornerRadius); baseCtx.fill();
-        baseCtx.save(); baseCtx.clip();
-        const imgPadding = 40; baseCtx.drawImage(img, 0, 0, 512, 512); // baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
-        baseCtx.restore();
         baseCtx.lineWidth = 4; baseCtx.strokeStyle = "rgba(255, 255, 255, 0.1)"; baseCtx.stroke();
+        const imgPadding = 40; baseCtx.drawImage(img, imgPadding, imgPadding, 512 - imgPadding * 2, 512 - imgPadding * 2);
         const currentNo = String(index + 1).padStart(2, '0'); const totalNo = String(TOTAL_COUNT).padStart(2, '0'); const totalSuffix = ` ⁄ ${totalNo}`;
         baseCtx.textBaseline = 'bottom'; baseCtx.textAlign = 'right'; baseCtx.font = '24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText(`${totalSuffix}`, 512 - 30, 512 - 30);
         const suffixWidth = baseCtx.measureText(`${totalSuffix}`).width; baseCtx.font = 'bold 24px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-primary)', '#00a141'); baseCtx.fillText(`${currentNo}`, 512 - 30 - suffixWidth, 512 - 30);
@@ -2425,7 +3004,7 @@ class ThreeEngine {
       };
 
       const paintNoImage = () => {
-        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px SCDream, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
+        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
         drawContent(item.name);
       };
 
@@ -2617,11 +3196,16 @@ class ThreeEngine {
       if (data.visuals.cables) Object.assign(VIEWER_CONFIG.visuals.cables, data.visuals.cables);
       if (data.visuals.pistons) Object.assign(VIEWER_CONFIG.visuals.pistons, data.visuals.pistons);
       if (data.visuals.collision) Object.assign(VIEWER_CONFIG.visuals.collision, data.visuals.collision);
-      if (data.visuals.status_hud) Object.assign(VIEWER_CONFIG.visuals.status_hud, data.visuals.status_hud);
       if (data.visuals.led) Object.assign((VIEWER_CONFIG.visuals as any).led, data.visuals.led);
     }
     if (data.cables) {
+      const prevCol = VIEWER_CONFIG.visuals.cables.collision;
       Object.assign(VIEWER_CONFIG.visuals.cables, data.cables);
+      VIEWER_CONFIG.visuals.cables.collision = {
+        ...DEFAULT_CABLES_COLLISION_CONFIG,
+        ...(prevCol || {}),
+        ...(data.cables.collision || {})
+      };
     }
     if (data.pistons) {
       Object.assign(VIEWER_CONFIG.visuals.pistons, data.pistons);
@@ -2778,16 +3362,157 @@ class ThreeEngine {
         radialSegments: Number(itemOverride.radialSegments ?? cableConfig.radialSegments ?? 16),
         tension: baseTension,
         startTension: itemOverride.startTension !== undefined ? Number(itemOverride.startTension) : baseTension,
-        endTension: itemOverride.endTension !== undefined ? Number(itemOverride.endTension) : baseTension
+        endTension: itemOverride.endTension !== undefined ? Number(itemOverride.endTension) : baseTension,
+        collision: cableConfig.collision
       });
 
       model.add(hose.mesh);
       this.dynamicHoses.push(hose);
     }
+
+    if (this.dynamicHoses.length > 0) {
+      const contexts = this.buildHoseColliderContexts();
+      const floorLocalY = this.computeHoseFloorLocalY();
+      for (const hose of this.dynamicHoses) {
+        hose.recalibrateRestBaseline(contexts, floorLocalY);
+      }
+    }
+  }
+
+  private hoseColliderContexts: HoseColliderContext[] = [];
+  private _hoseInvRoot = new THREE.Matrix4();
+  private _hoseInvJoint = new THREE.Matrix4();
+  private _hoseCornerVec = new THREE.Vector3();
+
+  private computeHoseFloorLocalY(): number | null {
+    if (!this.currentModelRoot || !this.contactShadowTargetJoint) return null;
+    this.currentModelRoot.updateWorldMatrix(true, false);
+    this.contactShadowTargetJoint.updateWorldMatrix(true, false);
+    this._hoseInvRoot.copy(this.currentModelRoot.matrixWorld).invert();
+    this._hoseCornerVec.setFromMatrixPosition(this.contactShadowTargetJoint.matrixWorld).applyMatrix4(this._hoseInvRoot);
+    return this._hoseCornerVec.y;
+  }
+
+  private buildHoseColliderContexts(): HoseColliderContext[] {
+    if (!this.currentModelRoot) return [];
+    const sourceColliders = Object.keys(this.hosePartColliders).length > 0
+      ? this.hosePartColliders
+      : this.partColliders;
+    const colliderKeys = Object.keys(sourceColliders);
+    if (colliderKeys.length === 0) return [];
+
+    this.currentModelRoot.updateWorldMatrix(true, false);
+    this._hoseInvRoot.copy(this.currentModelRoot.matrixWorld).invert();
+
+    while (this.hoseColliderContexts.length < colliderKeys.length) {
+      this.hoseColliderContexts.push({
+        id: '',
+        collider: null as any,
+        rootToJoint: new THREE.Matrix4(),
+        jointToRoot: new THREE.Matrix4(),
+        minX: 0, minY: 0, minZ: 0,
+        maxX: 0, maxY: 0, maxZ: 0,
+        scaleAvg: 1
+      });
+    }
+    this.hoseColliderContexts.length = colliderKeys.length;
+
+    for (let i = 0; i < colliderKeys.length; i++) {
+      const id = colliderKeys[i];
+      const col = sourceColliders[id];
+      const ctx = this.hoseColliderContexts[i];
+      col.jointObj.updateWorldMatrix(true, false);
+
+      ctx.id = id;
+      ctx.collider = col;
+      ctx.jointToRoot.multiplyMatrices(this._hoseInvRoot, col.jointObj.matrixWorld);
+      this._hoseInvJoint.copy(col.jointObj.matrixWorld).invert();
+      ctx.rootToJoint.multiplyMatrices(this._hoseInvJoint, this.currentModelRoot.matrixWorld);
+
+      const e = ctx.jointToRoot.elements;
+      const sx = Math.hypot(e[0], e[1], e[2]);
+      const sy = Math.hypot(e[4], e[5], e[6]);
+      const sz = Math.hypot(e[8], e[9], e[10]);
+      ctx.scaleAvg = Math.max(1e-4, (sx + sy + sz) / 3);
+
+      // localBox -> rootModel 로컬 AABB 변환
+      const bMin = col.localBox.min;
+      const bMax = col.localBox.max;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (let corner = 0; corner < 8; corner++) {
+        this._hoseCornerVec.set(
+          (corner & 1) ? bMax.x : bMin.x,
+          (corner & 2) ? bMax.y : bMin.y,
+          (corner & 4) ? bMax.z : bMin.z
+        ).applyMatrix4(ctx.jointToRoot);
+        if (this._hoseCornerVec.x < minX) minX = this._hoseCornerVec.x;
+        if (this._hoseCornerVec.y < minY) minY = this._hoseCornerVec.y;
+        if (this._hoseCornerVec.z < minZ) minZ = this._hoseCornerVec.z;
+        if (this._hoseCornerVec.x > maxX) maxX = this._hoseCornerVec.x;
+        if (this._hoseCornerVec.y > maxY) maxY = this._hoseCornerVec.y;
+        if (this._hoseCornerVec.z > maxZ) maxZ = this._hoseCornerVec.z;
+      }
+      ctx.minX = minX; ctx.minY = minY; ctx.minZ = minZ;
+      ctx.maxX = maxX; ctx.maxY = maxY; ctx.maxZ = maxZ;
+    }
+
+    return this.hoseColliderContexts;
+  }
+
+  private resolveHosePairCollisions(margin = 0.002): void {
+    const count = this.dynamicHoses.length;
+    if (count < 2) return;
+    for (let a = 0; a < count; a++) {
+      for (let b = a + 1; b < count; b++) {
+        const hA = this.dynamicHoses[a];
+        const hB = this.dynamicHoses[b];
+        const minD = hA.getRadius() + hB.getRadius() + margin;
+        const minDSq = minD * minD;
+        const nA = hA.getNodeCount();
+        const nB = hB.getNodeCount();
+        const pA = hA.getPositionsBuffer();
+        const pB = hB.getPositionsBuffer();
+
+        for (let i = 1; i < nA - 1; i++) {
+          const ia = i * 3;
+          for (let j = 1; j < nB - 1; j++) {
+            const jb = j * 3;
+            const dx = pB[jb] - pA[ia];
+            const dy = pB[jb + 1] - pA[ia + 1];
+            const dz = pB[jb + 2] - pA[ia + 2];
+            const dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq > 1e-10 && dSq < minDSq) {
+              const d = Math.sqrt(dSq);
+              const push = (minD - d) * 0.5 / d;
+              pA[ia]     -= dx * push;
+              pA[ia + 1] -= dy * push;
+              pA[ia + 2] -= dz * push;
+              pB[jb]     += dx * push;
+              pB[jb + 1] += dy * push;
+              pB[jb + 2] += dz * push;
+            }
+          }
+        }
+      }
+    }
   }
 
   updateDynamicHoses() {
     if (this.dynamicHoses.length === 0 || !this.currentModelRoot) return;
+    if (VIEWER_CONFIG.visuals.cables?.enabled) {
+      const cableColConf = VIEWER_CONFIG.visuals.cables?.collision;
+      const contexts = this.buildHoseColliderContexts();
+      const floorLocalY = this.computeHoseFloorLocalY();
+      for (let i = 0; i < this.dynamicHoses.length; i++) {
+        this.dynamicHoses[i].solvePhysics(contexts, floorLocalY);
+      }
+      this.resolveHosePairCollisions(Number(cableColConf?.surfaceMargin ?? 0.004) * 0.5);
+      for (let i = 0; i < this.dynamicHoses.length; i++) {
+        this.dynamicHoses[i].rebuildTubeFromSpline();
+      }
+      return;
+    }
     for (let i = 0; i < this.dynamicHoses.length; i++) {
       this.dynamicHoses[i].update();
     }
@@ -2848,7 +3573,7 @@ class ThreeEngine {
   // ============================================================================
   // [핵심] 충돌 전용 메쉬 수집 + 비인접 쌍 자동 판별 + 정밀 BVH 초기화
   // ============================================================================
-  private getCollisionMeshesForJoint(jointObj: THREE.Object3D): THREE.Mesh[] {
+  private getCollisionMeshesForJoint(jointObj: THREE.Object3D, excludeClampAndCable = false): THREE.Mesh[] {
     const meshes: THREE.Mesh[] = [];
     const collect = (node: THREE.Object3D, isRoot: boolean) => {
       // 하위 자식 관절(_joint)로 내려가면 다른 링크 소속이므로 탐색 중단
@@ -2857,6 +3582,8 @@ class ThreeEngine {
       if (!isRoot && node.name && node.name.endsWith('_mesh')) return;
       // 동적 피스톤 앵커/메쉬 제외 (매 프레임 독립 회전하므로 정적 로컬 BVH 허위 충돌 방지)
       if (!isRoot && node.name && (node.name.includes('_anchor') || node.name.includes('_piston'))) return;
+      // 케이블 전용 콜라이더에서는 케이블이 직접 통과·결속되는 클램프(_clamp) 및 고정 케이블(_cable) 제외
+      if (excludeClampAndCable && !isRoot && node.name && (node.name.includes('_clamp') || node.name.includes('_cable'))) return;
       // 바닥(base_plate) 메쉬는 전용 'base_plate' 콜라이더로 별도 관리하므로 제외
       if (!isRoot && node.name && node.name.startsWith('base_plate')) return;
 
@@ -2904,8 +3631,11 @@ class ThreeEngine {
   }
 
   initPartCollisionColliders(model: THREE.Object3D) {
-    Object.values(this.partColliders).forEach(c => c.dispose());
+    const disposed = new Set<PartCollisionCollider>();
+    Object.values(this.partColliders).forEach(c => { c.dispose(); disposed.add(c); });
+    Object.values(this.hosePartColliders).forEach(c => { if (!disposed.has(c)) c.dispose(); });
     this.partColliders = {};
+    this.hosePartColliders = {};
     this.activeCollisionPairs = [];
     this.pairMaskedTrianglesA.clear();
     this.pairMaskedTrianglesB.clear();
@@ -2926,10 +3656,49 @@ class ThreeEngine {
         (jointId === 'base_joint' ? model.getObjectByName('base') : null);
       if (!jointObj) continue;
 
-      const meshes = this.getCollisionMeshesForJoint(jointObj);
+      const meshes = this.getCollisionMeshesForJoint(jointObj, false);
       if (meshes.length === 0) continue;
 
       this.partColliders[jointId] = new PartCollisionCollider(jointId, jointObj, meshes);
+
+      const hoseMeshes = this.getCollisionMeshesForJoint(jointObj, true);
+      if (hoseMeshes.length === meshes.length) {
+        this.hosePartColliders[jointId] = this.partColliders[jointId];
+      } else if (hoseMeshes.length > 0) {
+        this.hosePartColliders[jointId] = new PartCollisionCollider(jointId, jointObj, hoseMeshes);
+      }
+    }
+
+    // [동적 피스톤 충돌 판정] 각 피스톤 앵커(_anchor)를 독립 강체 콜라이더로 등록 (매 프레임 updateDynamicPistons로 실시간 추적)
+    const pistonExcludedPairs = new Set<string>();
+    for (const piston of this.dynamicPistons) {
+      const anchors = [piston.anchorA, piston.anchorB];
+      for (const anchor of anchors) {
+        if (!anchor || !anchor.name || this.partColliders[anchor.name]) continue;
+        const pMeshes: THREE.Mesh[] = [];
+        const collectPiston = (node: THREE.Object3D, isRoot: boolean) => {
+          if (!isRoot && node.name && (node.name.endsWith('_joint') || node.name.endsWith('_mesh') || node.name.startsWith('base_plate'))) return;
+          if ((node as THREE.Mesh).isMesh) {
+            const m = node as THREE.Mesh;
+            const geoType = m.geometry?.type;
+            const matType = (m.material as any)?.type;
+            if (m.geometry?.attributes?.position && geoType !== 'TorusGeometry' && matType !== 'ShaderMaterial' && !(m.material as any)?.wireframe) {
+              pMeshes.push(m);
+            }
+          }
+          for (let i = 0; i < node.children.length; i++) collectPiston(node.children[i], false);
+        };
+        collectPiston(anchor, true);
+        if (pMeshes.length > 0) {
+          this.partColliders[anchor.name] = new PartCollisionCollider(anchor.name, anchor, pMeshes);
+          this.hosePartColliders[anchor.name] = this.partColliders[anchor.name];
+        }
+      }
+      if (piston.anchorA?.name && piston.anchorB?.name) {
+        const aName = piston.anchorA.name;
+        const bName = piston.anchorB.name;
+        pistonExcludedPairs.add(aName < bName ? `${aName}|${bName}` : `${bName}|${aName}`);
+      }
     }
 
     // [바닥 충돌 판정] Contact Shadow Cube 바닥('base_plate')을 독립 충돌 파츠로 등록
@@ -2939,6 +3708,7 @@ class ThreeEngine {
         this.contactShadowFloor.group,
         [this.contactShadowFloor.cubeMesh]
       );
+      this.hosePartColliders['base_plate'] = this.partColliders['base_plate'];
     }
 
     const ignoreAdjacent = colConf.ignoreAdjacentPairs !== false;
@@ -2950,7 +3720,7 @@ class ThreeEngine {
     const rawPairs: [string, string][] = [];
 
     const normalizeColliderId = (raw: string) => {
-      if (raw === 'base_plate') return 'base_plate';
+      if (raw === 'base_plate' || this.partColliders[raw]) return raw;
       return raw.endsWith('_joint') ? raw : `${raw}_joint`;
     };
 
@@ -2961,6 +3731,7 @@ class ThreeEngine {
       // base_plate는 바닥면이므로 인접 관절 제외 규칙과 무관하게 모든 관절과 충돌 검사
       if (a !== 'base_plate' && b !== 'base_plate' && ignoreAdjacent && this.isAdjacentJointPair(a, b)) return;
       const canon = a < b ? `${a}|${b}` : `${b}|${a}`;
+      if (pistonExcludedPairs.has(canon)) return;
       if (pairSet.has(canon)) return;
       pairSet.add(canon);
       rawPairs.push([a, b]);
@@ -3007,6 +3778,7 @@ class ThreeEngine {
     }
 
     model.updateMatrixWorld(true);
+    this.updateDynamicPistons();
 
     for (const [idA, idB] of this.activeCollisionPairs) {
       const key = `${idA}|${idB}`;
@@ -3023,6 +3795,7 @@ class ThreeEngine {
       if (obj && saved[jDef.id] !== undefined) obj.rotation[jDef.axis] = saved[jDef.id];
     }
     model.updateMatrixWorld(true);
+    this.updateDynamicPistons();
   }
 
   private collectIntersectingTriangles(idA: string, idB: string, outMaskA: Set<number>, outMaskB: Set<number>) {
@@ -3276,6 +4049,7 @@ class ThreeEngine {
     }
 
     this.currentModelRoot.updateMatrixWorld(true);
+    this.updateDynamicPistons();
 
     let hitPair: [string, string] | null = null;
     for (const [idA, idB] of this.activeCollisionPairs) {
@@ -3292,6 +4066,7 @@ class ThreeEngine {
       }
     }
     this.currentModelRoot.updateMatrixWorld(true);
+    this.updateDynamicPistons();
 
     return hitPair;
   }
@@ -3437,7 +4212,6 @@ class ThreeEngine {
 
     this.logicalTargets = savedLogical;
     this.syncAllJointTelemetry();
-    this.renderStatusHudDom();
     return results;
   }
 
@@ -3593,14 +4367,12 @@ class ThreeEngine {
         this.modelGroup.updateMatrixWorld(true);
         model.updateMatrixWorld(true);
 
+        this.initDynamicPistons(model, visuals.pistons);
+        this.initPartCollisionColliders(model);
         if (visuals.cables && visuals.cables.enabled) {
           this.initDynamicHoses(model, visuals.cables);
         }
-        this.initDynamicPistons(model, visuals.pistons);
-
-        this.initPartCollisionColliders(model);
         this.initJointTelemetry();
-        this.renderStatusHudDom();
 
         resolve();
       }, (xhr) => { if (xhr.total > 0) onProgress((xhr.loaded / xhr.total) * 100); }, (err) => { console.error(err); reject(err); });
@@ -3627,7 +4399,6 @@ class ThreeEngine {
       this.currentFrameTime = Math.round(delta * 1000 * 10) / 10;
       this.fpsFrameCount = 0;
       this.fpsLastCalcTime = nowTime;
-      this.renderStatusHudDom();
     }
 
     if (Math.abs(this.camera.fov - this.targetFOV) > 0.1) { this.camera.fov += (this.targetFOV - this.camera.fov) * 0.1; this.camera.updateProjectionMatrix(); }
@@ -3643,7 +4414,6 @@ class ThreeEngine {
     if (this.menuLightGroup.visible !== isMenu) {
       this.menuLightGroup.visible = isMenu;
       this.viewerLightGroup.visible = !isMenu;
-      this.renderStatusHudDom();
     }
 
     if (isMenu) {
@@ -4603,8 +5373,11 @@ class ThreeEngine {
       this.contactShadowFloor = null;
       this.contactShadowTargetJoint = null;
     }
-    Object.values(this.partColliders).forEach(c => c.dispose());
+    const disposedColliders = new Set<PartCollisionCollider>();
+    Object.values(this.partColliders).forEach(c => { c.dispose(); disposedColliders.add(c); });
+    Object.values(this.hosePartColliders).forEach(c => { if (!disposedColliders.has(c)) c.dispose(); });
     this.partColliders = {};
+    this.hosePartColliders = {};
     this.activeCollisionPairs = [];
     this.pairMaskedTrianglesA.clear();
     this.pairMaskedTrianglesB.clear();
@@ -4619,7 +5392,6 @@ class ThreeEngine {
     for (let key in this.logicalTargets) delete this.logicalTargets[key];
     for (let key in this.jointAnimations) delete this.jointAnimations[key];
     this.isResetSequenceActive = false;
-    this.renderStatusHudDom();
   }
 
   mapRangeClamped(value: number, inMin: number, inMax: number, outMin: number, outMax: number) {
@@ -4818,7 +5590,6 @@ class ThreeEngine {
     }
 
     this.syncAllJointTelemetry(jointId, isLimitReached, hitPair);
-    this.renderStatusHudDom();
   }
 
   resetAllJoints() {
@@ -4846,7 +5617,6 @@ class ThreeEngine {
       if (this.jointRings[jointDef.id] && !VIEWER_CONFIG.visuals.debug) this.jointRings[jointDef.id].visible = false;
     });
     this.syncAllJointTelemetry();
-    this.renderStatusHudDom();
   }
 
   private getJointAxisLabel(jointId: string): string {
@@ -4981,154 +5751,6 @@ class ThreeEngine {
     tele.recordedMin = Math.min(tele.recordedMin, cur);
     tele.recordedMax = Math.max(tele.recordedMax, cur);
     this.syncAllJointTelemetry();
-    this.renderStatusHudDom();
-  }
-
-  toggleStatusHud(forceVisible?: boolean) {
-    this.statusHudVisible = forceVisible !== undefined ? forceVisible : !this.statusHudVisible;
-    this.renderStatusHudDom();
-  }
-
-  private initStatusHudDom() {
-    if (typeof document === 'undefined' || this.statusHudEl) return;
-    if (VIEWER_CONFIG.visuals.status_hud?.enabled === false) return;
-
-    const el = document.createElement('div');
-    el.id = 'robot-joint-status-hud';
-    Object.assign(el.style, {
-      position: 'fixed',
-      top: '16px',
-      right: '16px',
-      width: '350px',
-      backgroundColor: 'rgba(15, 23, 42, 0.90)',
-      backdropFilter: 'blur(10px)',
-      color: '#f8fafc',
-      fontFamily: 'monospace',
-      fontSize: '12px',
-      lineHeight: '1.45',
-      padding: '14px 16px',
-      borderRadius: '8px',
-      border: '1px solid rgba(0, 173, 29, 0.45)',
-      zIndex: '9999',
-      pointerEvents: 'auto',
-      userSelect: 'none',
-      boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
-      display: 'none'
-    });
-
-    el.addEventListener('click', (e) => {
-      const target = e.target as HTMLElement;
-      const action = target.getAttribute('data-hud-action');
-      if (!action) return;
-      e.stopPropagation();
-
-      if (action === 'toggle-bypass') {
-        this.isCalibrationBypass = !this.isCalibrationBypass;
-        this.renderStatusHudDom();
-      } else if (action === 'toggle-bvh') {
-        VIEWER_CONFIG.visuals.collision.enabled = !VIEWER_CONFIG.visuals.collision.enabled;
-        this.renderStatusHudDom();
-      } else if (action === 'auto-scan') {
-        this.autoScanPhysicalLimits();
-        target.textContent = '스캔 완료! (JSON 복사 가능)';
-        setTimeout(() => this.renderStatusHudDom(), 1200);
-      } else if (action === 'copy-json') {
-        const jsonStr = this.exportCalibratedJsonConfig();
-        if (navigator.clipboard) {
-          navigator.clipboard.writeText(jsonStr).catch(() => {});
-        }
-        console.log('[Slim Robot JSON Config]\n' + jsonStr);
-        target.textContent = '클립보드에 복사 완료!';
-        setTimeout(() => this.renderStatusHudDom(), 1200);
-      } else if (action === 'set-min' || action === 'set-max') {
-        const jId = target.getAttribute('data-joint-id');
-        if (jId) this.captureCurrentAngleAsLimit(jId, action === 'set-min' ? 'min' : 'max');
-      }
-    });
-
-    document.body.appendChild(el);
-    this.statusHudEl = el;
-  }
-
-  private renderStatusHudDom() {
-    if (!this.statusHudEl) return;
-    const appState = useViewerStore.getState().appState;
-    const shouldShow = this.statusHudVisible && appState !== 'MENU' && this.JOINT_CONFIG.length > 0 && VIEWER_CONFIG.visuals.status_hud?.enabled !== false;
-    this.statusHudEl.style.display = shouldShow ? 'block' : 'none';
-    if (!shouldShow) return;
-
-    const focusJoints = ['lower_joint', 'upper_joint', 'arm_frame_joint', 'arm_pipe_joint', 'hand_joint'];
-    const rowsHtml = focusJoints
-      .map(id => this.jointTelemetry[id])
-      .filter(Boolean)
-      .map(t => {
-        const isPitchControlled = t.id === 'upper_joint' || t.id === 'arm_frame_joint' || t.id === 'hand_joint';
-        const baseStr = t.baseLimits ? `[${t.baseLimits[0]}° ~ ${t.baseLimits[1]}°]` : '[제한없음]';
-        const statusBadge = t.isColliding
-          ? `<span style="color:#ff453a;font-weight:700;">물리접촉 정지 (${t.collidingWith})</span>`
-          : (t.isLimitReached ? `<span style="color:#ff9f0a;font-weight:700;">설정각도 도달</span>` : `<span style="color:#30d158;">정상</span>`);
-
-        let pct = 50;
-        if (t.baseLimits && t.baseLimits[1] > t.baseLimits[0]) {
-          pct = Math.max(0, Math.min(100, ((t.targetDeg - t.baseLimits[0]) / (t.baseLimits[1] - t.baseLimits[0])) * 100));
-        }
-
-        return `
-          <div style="margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid rgba(255,255,255,0.1);">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="color:${isPitchControlled ? '#7bff47' : '#94a3b8'};">${t.label}</strong>
-              ${statusBadge}
-            </div>
-            <div style="display:flex;justify-content:space-between;margin-top:3px;">
-              <span>현재각도: <b style="color:#fff;font-size:13px;">${t.targetDeg.toFixed(1)}°</b></span>
-              <span style="color:#38bdf8;">기본제한: ${baseStr}</span>
-            </div>
-            ${isPitchControlled ? `
-              <div style="height:5px;background:#1e293b;border-radius:3px;margin:4px 0;overflow:hidden;">
-                <div style="width:${pct.toFixed(1)}%;height:100%;background:${t.isColliding ? '#ff453a' : (t.isLimitReached ? '#ff9f0a' : '#00ad1d')};"></div>
-              </div>
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#94a3b8;">
-                <span>관측피크: [${t.recordedMin.toFixed(0)}°, ${t.recordedMax.toFixed(0)}°]</span>
-                <span>
-                  <span data-hud-action="set-min" data-joint-id="${t.id}" style="cursor:pointer;color:#cbd5e1;padding:1px 5px;border:1px solid #475569;border-radius:3px;margin-right:3px;">현재각→Min</span>
-                  <span data-hud-action="set-max" data-joint-id="${t.id}" style="cursor:pointer;color:#cbd5e1;padding:1px 5px;border:1px solid #475569;border-radius:3px;">현재각→Max</span>
-                </span>
-              </div>
-            ` : ''}
-          </div>
-        `;
-      })
-      .join('');
-
-    const bvhEnabled = VIEWER_CONFIG.visuals.collision?.enabled !== false;
-    const collisionAlert = this.lastCollisionPair
-      ? `<div style="background:rgba(255,59,48,0.22);border:1px solid #ff453a;color:#ff6961;padding:5px 8px;border-radius:4px;margin-bottom:8px;font-weight:700;">
-           파츠 접촉으로 멈춤: ${this.lastCollisionPair[0].replace('_joint', '')} ↔ ${this.lastCollisionPair[1].replace('_joint', '')}
-         </div>`
-      : '';
-
-    this.statusHudEl.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid rgba(0,173,29,0.4);">
-        <span style="font-weight:700;color:var(--color-secondary);font-size:13px;">JOINT STATUS &amp; CALIBRATOR</span>
-        <span style="color:#94a3b8;font-size:11px;">${this.currentFPS} FPS (F2 숨김)</span>
-      </div>
-      ${collisionAlert}
-      ${rowsHtml}
-      <div style="display:flex;gap:6px;margin-top:8px;">
-        <div data-hud-action="toggle-bvh" style="flex:1;text-align:center;cursor:pointer;padding:5px 4px;border-radius:4px;background:${bvhEnabled ? 'rgba(0,173,29,0.25)' : 'rgba(100,116,139,0.25)'};border:1px solid ${bvhEnabled ? '#00ad1d' : '#64748b'};color:#fff;font-size:11px;">
-          BVH 물리충돌: ${bvhEnabled ? 'ON' : 'OFF'}
-        </div>
-        <div data-hud-action="toggle-bypass" style="flex:1;text-align:center;cursor:pointer;padding:5px 4px;border-radius:4px;background:${this.isCalibrationBypass ? 'rgba(255,159,10,0.3)' : 'rgba(100,116,139,0.25)'};border:1px solid ${this.isCalibrationBypass ? '#ff9f0a' : '#64748b'};color:#fff;font-size:11px;">
-          기본제한 무시: ${this.isCalibrationBypass ? 'ON' : 'OFF'}
-        </div>
-      </div>
-      <div data-hud-action="auto-scan" style="margin-top:6px;text-align:center;cursor:pointer;padding:6px;border-radius:4px;background:#1e3a8a;border:1px solid #3b82f6;color:#fff;font-weight:700;font-size:11.5px;">
-        2·3·5축 물리 한계각 1초 자동 스캔 (Auto-Scan)
-      </div>
-      <div data-hud-action="copy-json" style="margin-top:6px;text-align:center;cursor:pointer;padding:6px;border-radius:4px;background:#00ad1d;color:#052e16;font-weight:700;font-size:11.5px;">
-        슬림화된 JSON 설정값 복사 (Copy Slim JSON)
-      </div>
-    `;
   }
 }
 

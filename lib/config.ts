@@ -12,6 +12,14 @@ export interface CableItemConfig {
   radialSegments?: number;
 }
 
+export interface CablesCollisionConfig {
+  subdivisions: number;
+  iterations: number;
+  surfaceMargin: number;
+  stiffness: number;
+  anchorClearanceNodes: number;
+}
+
 export interface CablesConfig {
   enabled: boolean;
   count: number;
@@ -21,6 +29,7 @@ export interface CablesConfig {
   tubularSegments: number;
   radialSegments: number;
   tension: number;
+  collision?: Partial<CablesCollisionConfig>;
   items?: CableItemConfig[];
 }
 
@@ -87,13 +96,6 @@ export interface CollisionConfig {
    * (인접 관절은 각 축 JSON limits로 제어)
    */
   pairs?: [string, string][];
-}
-
-export interface StatusHudConfig {
-  /** 화면 우측 상단 실시간 각도 Status & 캘리브레이션 HUD 표시 여부 */
-  enabled: boolean;
-  /** 단축키(F2)로 HUD 표시/숨김 토글 허용 여부 */
-  allowHotkeyToggle: boolean;
 }
 
 export interface LedConfig {
@@ -222,15 +224,29 @@ export interface JointTelemetry {
   collidingWith: string | null;
 }
 
+export const DEFAULT_CABLES_COLLISION_CONFIG: CablesCollisionConfig = {
+  /** 케이블 물리 질점 분할 수 (권장 범위: 16 ~ 40, 기본 28 — 높을수록 곡선·접촉이 매끄러우나 연산량 증가) */
+  subdivisions: 32,
+  /** 프레임당 솔버 반복 횟수 (권장 범위: 6 ~ 16, 기본 12 — 높을수록 길이 유지 및 표면 밀착이 단단해짐) */
+  iterations: 12,
+  /** 로봇 파츠 표면과 케이블 외피 사이의 미세 안전 여유 거리 (m, 권장 범위: 0.002 ~ 0.01) */
+  surfaceMargin: 0.005,
+  /** 케이블 탄성 및 베지어 형상 복원 강도 (권장 범위: 0.8 ~ 1.0, 1.0에 가까울수록 출렁임 없이 단단함) */
+  stiffness: 1.0,
+  /** 양 끝 커넥터(앵커)에 인접해 부모 파츠 접촉 검사를 면제하고 출발 방향을 유지할 노드 개수 (권장 범위: 1 ~ 4) */
+  anchorClearanceNodes: 2
+};
+
 export const DEFAULT_CABLES_CONFIG: CablesConfig = {
   enabled: false,
   count: 0,
   prefix: 'hose',
   material: 'doosan.cable',
   radius: 0.03,
-  tubularSegments: 48,
+  tubularSegments: 96,
   radialSegments: 16,
   tension: 0.45,
+  collision: { ...DEFAULT_CABLES_COLLISION_CONFIG },
   items: []
 };
 
@@ -262,11 +278,6 @@ export const DEFAULT_COLLISION_CONFIG: CollisionConfig = {
     ['hand_joint', 'arm_frame_joint'],
     ['upper_joint', 'base_joint']
   ]
-};
-
-export const DEFAULT_STATUS_HUD_CONFIG: StatusHudConfig = {
-  enabled: false,
-  allowHotkeyToggle: false
 };
 
 export const DEFAULT_LED_CONFIG: LedConfig = {
@@ -346,7 +357,6 @@ export const VIEWER_CONFIG = {
     cables: { ...DEFAULT_CABLES_CONFIG },
     pistons: { ...DEFAULT_PISTONS_CONFIG },
     collision: { ...DEFAULT_COLLISION_CONFIG },
-    status_hud: { ...DEFAULT_STATUS_HUD_CONFIG },
     mediapipe: {
       connectors: { color: "var(--color-primary)", lineWidth: 4 },
       landmarks: { color: "var(--color-bg)", lineWidth: 2, radius: 4 }

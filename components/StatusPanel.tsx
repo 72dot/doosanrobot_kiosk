@@ -275,14 +275,14 @@ export function StatusPanel() {
                           <button
                             type="button"
                             onClick={() => threeEngine.captureCurrentAngleAsLimit(t.id, 'min')}
-                            className="px-[5px] py-[1px] rounded border border-black/20 bg-white/60 hover:bg-white text-primary cursor-pointer"
+                            className="px-[5px] py-[1px] rounded border border-primary hover:bg-white text-primary cursor-pointer"
                           >
                             현재각→Min
                           </button>
                           <button
                             type="button"
                             onClick={() => threeEngine.captureCurrentAngleAsLimit(t.id, 'max')}
-                            className="px-[5px] py-[1px] rounded border border-black/20 bg-white/60 hover:bg-white text-primary cursor-pointer"
+                            className="px-[5px] py-[1px] rounded border border-primary hover:bg-white text-primary cursor-pointer"
                           >
                             현재각→Max
                           </button>

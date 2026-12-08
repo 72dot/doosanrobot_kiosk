@@ -3151,7 +3151,7 @@ class ThreeEngine {
       };
 
       const paintNoImage = () => {
-        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.fillStyle = "#333"; baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px HYUNDAI, sans-serif'; baseCtx.fillText("NO IMAGE", 256, 256);
+        baseCtx.fillStyle = "rgba(255, 255, 255, 1)"; baseCtx.fillRect(0, 0, 512, 512); baseCtx.textAlign = "center"; baseCtx.font = 'bold 36px SCDream, sans-serif'; baseCtx.fillStyle = resolveCssColor('var(--color-gray)', '#999'); baseCtx.fillText("NO IMAGE", 256, 256);
         drawContent(item.name);
       };
 

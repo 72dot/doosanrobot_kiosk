@@ -3875,6 +3875,8 @@ class ThreeEngine {
       const a = normalizeColliderId(aRaw);
       const b = normalizeColliderId(bRaw);
       if (a === b || !this.partColliders[a] || !this.partColliders[b]) return;
+      // base_joint는 바닥판(base_plate) 위에 고정된 베이스이므로 허위 충돌 방지를 위해 제외
+      if ((a === 'base_joint' && b === 'base_plate') || (a === 'base_plate' && b === 'base_joint')) return;
       // base_plate는 바닥면이므로 인접 관절 제외 규칙과 무관하게 모든 관절과 충돌 검사
       if (a !== 'base_plate' && b !== 'base_plate' && ignoreAdjacent && this.isAdjacentJointPair(a, b)) return;
       const canon = a < b ? `${a}|${b}` : `${b}|${a}`;

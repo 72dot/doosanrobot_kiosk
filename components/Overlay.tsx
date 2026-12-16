@@ -11,7 +11,7 @@ interface KeycapProps {
 
 const Keycap = ({ hand, icon }: KeycapProps) => (
   <div className="inline-flex items-center gap-0 py-0 my-[-2px]">
-    <span className="w-[18px] h-[18px] flex items-center justify-center bg-primary text-bg text-[10px] sm:text-[11px] font-black rounded-[0.3rem] shrink-0">
+    <span className="w-[18px] h-[18px] flex items-center justify-center bg-primary text-bg text-[10px] sm:text-[11px] font-bold rounded-[0.3rem] shrink-0">
       {hand}
     </span>
     <img
@@ -42,7 +42,7 @@ const WidgetRow = ({ badge, keys, desc, isCompact = false }: WidgetRowProps) => 
     {/* Left: Badge */}
     <div className="flex items-center gap-2.5 sm:w-28 shrink-0">
       <span className="w-2 h-2 rounded-full bg-primary shrink-0" />
-      <span className="text-xs sm:text-sm font-black tracking-wider text-blue uppercase inline-flex items-center gap-1">
+      <span className="text-xs sm:text-sm font-bold tracking-wider text-blue uppercase inline-flex items-center gap-1">
         {badge}
       </span>
     </div>
@@ -66,11 +66,11 @@ interface CardHeaderProps {
 const CardHeader = ({ num, title, subtitle }: CardHeaderProps) => (
   <div className="flex items-center justify-between mb-4">
     <div className="flex items-center gap-3">
-      <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white font-black text-sm">
+      <div className="w-9 h-9 rounded-xl bg-primary flex items-center justify-center text-white font-bold text-sm">
         {num}
       </div>
       <div>
-        <h3 className="text-lg font-black tracking-tight text-blue flex items-center gap-2">
+        <h3 className="text-lg font-bold tracking-tight text-blue flex items-center gap-2">
           {title}
           {subtitle && (
             <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-surface-muted text-gray">
@@ -135,7 +135,7 @@ export function Overlay() {
             </div>
             <div className="flex flex-col text-left">
               <div className="flex items-center gap-2">
-                <h2 className="text-3xl sm:text-4xl font-black tracking-tight text-blue">How to Use</h2>
+                <h2 className="text-3xl sm:text-4xl font-bold tracking-tight text-blue">How to Use</h2>
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-wider uppercase bg-primary/10 text-primary">Kiosk Guide</span>
               </div>
               <p className="text-xs sm:text-sm text-gray font-medium">Doosan Robotics : Hand Gesture Interaction System</p>
